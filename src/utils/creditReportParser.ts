@@ -198,6 +198,7 @@ const KNOWN_GRID_HEADERS_RE =
  */
 function normalizeReportLines(rawText: string): string[] {
   const rawLines = rawText
+    .replace(/[\uE000-\uF8FF]/g, '')
     .replace(/\r\n/g, '\n')
     .replace(/\r/g, '\n')
     .split('\n')
@@ -440,7 +441,7 @@ const GENERIC_FURNISHER_RULES: {
     label: 'Discover',
   },
   {
-    pattern: /^(?:cardless(?:\s*\/\s*[a-z0-9 ]+)?|bilt(?:\s+rewards)?|first\s+electronic\s+b(?:an)?k(?:\s*\/?\s*cardless)?|column\s+n\.?a\.?(?:\s*\/?\s*bilt)?)$/i,
+    pattern: /^(?:bilt(?:\s+rewards|\s*\/[a-z0-9 /.-]+)?|cardless(?:\s*\/[a-z0-9 /.-]+)?|first\s+electronic\s+b(?:an)?k(?:\s*\/?\s*cardless)?|column\s+n\.?a\.?(?:\s*\/?\s*bilt)?)$/i,
     issuer: 'Bilt',
     cardOnly: true,
     label: 'Bilt (Cardless)',
@@ -467,7 +468,7 @@ const GENERIC_FURNISHER_RULES: {
 
 // Non-card lenders that MUST still trigger a block boundary so they never merge into the preceding credit card block
 const KNOWN_NON_CARD_LENDER_HEADER_RE =
-  /^(?:toyota\s+motor\s+credit|honda\s+finance|american\s+honda\s+finance|ally\s+financial|ford\s+motor\s+credit|gm\s+financial|nissan\s+motor\s+acceptance|bmw\s+financial|tesla\s+finance|vw\s+credit|hyundai\s+capital|capital\s+one\s+auto(?:\s+finance)?|jpmcb\s+auto|jpmcb\s+home\s+lending|chase\s+auto|wfhm|wells\s+fargo\s+home\s+mortgage|wells\s+fargo\s+auto|rocket\s+mortgage|united\s+wholesale\s+mortgage|pennymac|mr\.?\s*cooper|loancare|freedom\s+mortgage|dept\s+of\s+ed(?:\/[a-z0-9 ]+)?|us\s+dept\s+of\s+ed(?:\/[a-z0-9 ]+)?|nelnet|aidvantage|mohela|navient|edfinancial|sallie\s+mae|salmae(?:\/[a-z0-9 ]+)?|onemain(?:\s+financial)?|springleaf\s+financial(?:\s+s)?|affirm(?:\s+inc)?|klarna|sofi\s+lending|upstart|lendingclub)$/i;
+  /^(?:toyota\s+motor\s+credit|honda\s+finance|american\s+honda\s+finance|ally\s+financial|ford\s+motor\s+credit|gm\s+financial|nissan\s+motor\s+acceptance|bmw\s+fin(?:ancial)?(?:\s+s(?:er)?v(?:ice)?s?)?|mercedes[\s-]+benz\s+fin(?:ancia(?:l)?)?(?:\s+s(?:er)?v(?:ice)?s?)?|tesla\s+finance|vw\s+credit|hyundai\s+capital|capital\s+one\s+auto(?:\s+finance)?|jpmcb\s+auto|jpmcb\s+home\s+lending|chase\s+auto|wfhm|wells\s+fargo\s+home\s+mortgage|wells\s+fargo\s+auto|rocket\s+mortgage|united\s+wholesale\s+mortgage|pennymac|mr\.?\s*cooper|loancare|freedom\s+mortgage|dept\s+of\s+ed(?:\/[a-z0-9 ]+)?|us\s+dept\s+of\s+ed(?:\/[a-z0-9 ]+)?|nelnet|aidvantage|mohela|navient|edfinancial|sallie\s+mae|salmae(?:\/[a-z0-9 ]+)?|onemain(?:\s+financial)?|springleaf\s+financial(?:\s+s)?|affirm(?:\s+inc)?|klarna|sofi\s+lending|upstart|lendingclub)$/i;
 
 function extractMaskedAcctFingerprint(raw: string): string {
   const clean = raw.trim().replace(/[\s-]/g, '');
@@ -684,8 +685,9 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
     }
 
     if (inExcludedSection) {
-      if (/\b(?:date\s+of\s+(?:inquiry|request)|inquiry\s+date|inquired\s+on)\b/i.test(line)) {
-        skippedInquiryCount++;
+      const inqMatches = line.match(/\b(?:date\s+of\s+(?:inquiry|request)|inquiry\s+date|inquired\s+on)\b/gi);
+      if (inqMatches) {
+        skippedInquiryCount += inqMatches.length;
       }
       continue;
     }
@@ -854,9 +856,10 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       continue;
     }
 
-    // Extract field-bound Date Opened, Date Closed, Type/Industry, Masked Account # (RAM-only for 3-bureau dedupe)
+    // Extract field-bound Date Opened, Date Closed, Status Updated, Type/Industry, Masked Account # (RAM-only for 3-bureau dedupe)
     let openedDate: string | null = null;
     let closedDate: string | undefined;
+    let statusUpdatedDate: string | null = null;
     let isClosed = blk.sectionHint === 'closed_section';
     let isAu = false;
     let maskedAcct = blk.inlineMaskedAcct;
@@ -921,6 +924,14 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
         if (/^closed\b/i.test(afterOc)) {
           isClosed = true;
         }
+      }
+
+      // Experian "Status updated: Apr 2026" / "Date of Status: 08/2025" (used as exact closure month when account is Closed and Date Closed is omitted)
+      if (!statusUpdatedDate && /^(?:status\s+updated|date\s+of\s+status)\b/i.test(l)) {
+        const afterSu = l.replace(/^(?:status\s+updated|date\s+of\s+status)\s*:?\s*/i, '').trim();
+        statusUpdatedDate =
+          parseFlexibleDate(afterSu, true) ??
+          (!afterSu ? parseFlexibleDate(safeNextValue, true) : null);
       }
 
       // Closed Status from Status / Current Status / Pay Status / Remarks / Comments / Your Statement
@@ -995,7 +1006,12 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
 
     if (!openedDate) continue;
 
-    // Guard 2: Strictly filter out non-card accounts (Mortgages, Auto Loans, Student Loans, Installment Loans, Utilities, Checking, Collections)
+    // On Experian PDFs, closed cards omit "Date closed" and report the exact closure month in "Status updated" (e.g. "Apr 2026")
+    if (isClosed && !closedDate && statusUpdatedDate && statusUpdatedDate.slice(0, 7) >= openedDate.slice(0, 7)) {
+      closedDate = statusUpdatedDate;
+    }
+
+    // Guard 2: Strictly filter out non-card accounts (Mortgages, Auto Loans/Leases, Student Loans, Installment Loans, Utilities, Checking, Collections)
     const furnisher = matchGenericFurnisher(blk.header);
     const knownNonCardHeader = KNOWN_NON_CARD_LENDER_HEADER_RE.test(blk.header);
 
@@ -1046,15 +1062,27 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
     }
 
     // Determine Amex Charge vs Credit slot from bureau report fields!
+    // Note: Modern Experian printable PDFs report Amex Charge cards (Platinum/Gold/Green) with:
+    //   "Account type: Credit card", "Credit limit: -", and "Terms: 1 Month"
+    // whereas Amex Credit cards (Hilton/Marriott/Delta/BCE) report a dollar "Credit limit: $..." and "Terms: -".
+    const isAmexIssuer = furnisher?.issuer === 'Amex' || specificCatalog?.issuer === 'Amex';
+    const hasOneMonthChargeTerms = /\bterms?\s*:?\s*(?:1\s+months?|paid\s+in\s+full|pay\s+in\s+full)\b/i.test(
+      fullText
+    );
+    const hasNoPresetCreditLimit =
+      /\bcredit\s+limit\s*:?\s*(?:-|—|n\/?a)\s*$/im.test(fullText) &&
+      !/\bcredit\s+limit\s*:?\s*\$\s*[1-9]/i.test(fullText);
     const isAmexChargeOnReport =
       /\b(?:flexible\s+spending(?:\s+credit\s+card)?|charge\s+account)\b/i.test(fullText) ||
-      ((furnisher?.issuer === 'Amex' || specificCatalog?.issuer === 'Amex') &&
-        /\b(?:account\s+type|type\s+of\s+account|loan\s+type|type)\s*:?\s*open(?:\s+account)?\b/i.test(
-          fullText
-        ) &&
-        !/\bcredit\s+card\b/i.test(
-          fullText.replace(/flexible\s+spending\s+credit\s+card/gi, '')
-        ));
+      (isAmexIssuer &&
+        (hasOneMonthChargeTerms ||
+          hasNoPresetCreditLimit ||
+          (/\b(?:account\s+type|type\s+of\s+account|loan\s+type|type)\s*:?\s*open(?:\s+account)?\b/i.test(
+            fullText
+          ) &&
+            !/\bcredit\s+card\b/i.test(
+              fullText.replace(/flexible\s+spending\s+credit\s+card/gi, '')
+            ))));
 
     if (specificCatalog) {
       const kind: CardKind = isAu ? 'au' : specificCatalog.kind;
@@ -1165,6 +1193,11 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       if (areAccountFingerprintsConflicting(prev.maskedAcct, entry.maskedAcct)) {
         return false;
       }
+      // Within the exact SAME bureau report (e.g. a single Experian PDF), two separate tradeline pages/blocks are distinct accounts (e.g. same-day double dip)
+      if (prev.bureau && entry.bureau && prev.bureau === entry.bureau) {
+        return false;
+      }
+
       // Identical visible account digits -> duplicate across bureaus
       if (areAccountFingerprintsDefinitelySame(prev.maskedAcct, entry.maskedAcct)) {
         return true;

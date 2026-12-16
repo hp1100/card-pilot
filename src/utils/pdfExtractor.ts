@@ -112,7 +112,8 @@ export async function extractTextFromPdfBytes(data: Uint8Array): Promise<string>
       const rawSpans: PositionedSpan[] = [];
       for (const item of content.items) {
         if (!('str' in item) || typeof item.str !== 'string') continue;
-        const text = item.str.trim();
+        // Strip Private-Use Area icon font glyphs (e.g. Experian printable PDF icons before "Account info" / "Payment history")
+        const text = item.str.replace(/[\uE000-\uF8FF]/g, '').trim();
         if (!text) continue;
         const tx = item.transform;
         const x = typeof tx?.[4] === 'number' ? tx[4] : 0;
