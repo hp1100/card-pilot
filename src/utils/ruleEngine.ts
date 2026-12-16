@@ -229,6 +229,25 @@ export function get524DropDates(openedDate: string): { exDrop: Date; safeDrop: D
   return { exDrop, safeDrop };
 }
 
+/** True if the card was opened on or before `evalDate`. */
+export function isCardOpenedBy(card: UserCard, evalDate: Date): boolean {
+  return diffDays(parseLocalDate(card.openedDate), evalDate) >= 0;
+}
+
+/**
+ * True if the card is open (active) as of `evalDate`:
+ * - Opened on or before `evalDate`
+ * - Not closed on or before `evalDate`
+ */
+export function isCardOpenAt(card: UserCard, evalDate: Date): boolean {
+  if (!isCardOpenedBy(card, evalDate)) return false;
+  if (!card.closed) return true;
+  if (card.closedDate) {
+    return diffDays(parseLocalDate(card.closedDate), evalDate) < 0;
+  }
+  return false;
+}
+
 export function isCardIn524(
   card: UserCard,
   today: Date,
@@ -237,7 +256,7 @@ export function isCardIn524(
 ): boolean {
   if (!card.reportsToPersonal) return false;
   if (card.kind === 'au' && excludeAu) return false;
-  if (diffDays(parseLocalDate(card.openedDate), today) < 0) return false;
+  if (!isCardOpenedBy(card, today)) return false;
   const { exDrop, safeDrop } = get524DropDates(card.openedDate);
   const dropDate = useExRule ? exDrop : safeDrop;
   return today < dropDate;
@@ -259,13 +278,19 @@ export function evaluateAllRules(
   auIn524: number;
   exUnlockDate: string | null;
   safeUnlockDate: string | null;
+  futureCardsCount: number;
+  latestFutureOpenDate: string | null;
   rules: IssuerRuleSummary[];
 } {
   const en = lang === 'en';
   const useEx = isChaseMostlyExOnly(profile.state);
-  const sortedNewest = [...profile.cards].sort((a, b) =>
+  const allSortedNewest = [...profile.cards].sort((a, b) =>
     b.openedDate.localeCompare(a.openedDate)
   );
+  const futureCards = allSortedNewest.filter((c) => !isCardOpenedBy(c, today));
+  const sortedNewest = allSortedNewest
+    .filter((c) => isCardOpenedBy(c, today))
+    .map((c) => ({ ...c, closed: !isCardOpenAt(c, today) }));
 
   // 1. Chase: 5/24 (EX vs Safe 25th month + 24th month gray-zone detector), 2/30, Multi-Ink, 4/12 MDD risk
   const eligible524Ex = sortedNewest.filter((c) =>
@@ -1250,6 +1275,8 @@ export function evaluateAllRules(
     auIn524,
     exUnlockDate,
     safeUnlockDate,
+    futureCardsCount: futureCards.length,
+    latestFutureOpenDate: futureCards.length > 0 ? futureCards[0].openedDate : null,
     rules: [chaseSummary, amexSummary, citiSummary, boaSummary, c1Summary, usbSummary],
   };
 }
@@ -1259,11 +1286,17 @@ export function evaluateAllRules(
  */
 export function checkTargetCardEligibility(
   target: CatalogCard,
-  profile: ProfileData,
+  rawProfile: ProfileData,
   today = new Date(),
   lang: Language = 'zh'
 ): TargetCardCheckResult {
   const en = lang === 'en';
+  const profile: ProfileData = {
+    ...rawProfile,
+    cards: rawProfile.cards
+      .filter((c) => isCardOpenedBy(c, today))
+      .map((c) => ({ ...c, closed: !isCardOpenAt(c, today) })),
+  };
   const targetName = getCatalogCardName(target, lang);
   const cardLabel = (c: UserCard) => getUserCardDisplayName(c, lang);
   const joinSep = en ? '; ' : '；';
@@ -2179,7 +2212,7 @@ export function computeAnnualFeeTimeline(
   today = new Date(),
   lang: Language = 'zh'
 ): AnnualFeeItem[] {
-  const activeFeeCards = cards.filter((c) => !c.closed && c.annualFee > 0);
+  const activeFeeCards = cards.filter((c) => isCardOpenAt(c, today) && c.annualFee > 0);
 
   const items: AnnualFeeItem[] = activeFeeCards.map((card) => {
     const opened = parseLocalDate(card.openedDate);
@@ -2355,7 +2388,7 @@ function extractFeeFromCardTitle(text: string): number | null {
   return Number(feeMatch[1] ?? feeMatch[2]);
 }
 
-function buildUserCardFromNameAndDate(
+export function buildUserCardFromNameAndDate(
   rawNameInput: string,
   ymd: string,
   explicitFee: number | null,

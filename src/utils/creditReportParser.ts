@@ -9,7 +9,12 @@ import type {
   ProfileData,
   UserCard,
 } from '../types';
-import { findCatalogCardByText, parseBulkPasteLines } from './ruleEngine';
+import {
+  buildUserCardFromNameAndDate,
+  findCatalogCardByText,
+  formatYmd,
+  parseBulkPasteLines,
+} from './ruleEngine';
 
 export interface CreditReportParseResult {
   cards: UserCard[];
@@ -19,6 +24,14 @@ export interface CreditReportParseResult {
 }
 
 const SYNC_PREFIX = 'CP1:';
+const SINGLE_SYNC_PREFIX = 'CP1P:';
+
+export interface SingleProfileBackupJson {
+  kind: 'card_pilot_single_profile_v1';
+  exportedPlayer: 'P1' | 'P2';
+  exportedAt: string;
+  profile: ProfileData;
+}
 
 const EN_MONTHS: Record<string, number> = {
   jan: 1,
@@ -48,7 +61,8 @@ const EN_MONTHS: Record<string, number> = {
 };
 
 export function isSyncCodeText(rawText: string): boolean {
-  return rawText.trim().startsWith(SYNC_PREFIX);
+  const t = rawText.trim();
+  return t.startsWith(SYNC_PREFIX) || t.startsWith(SINGLE_SYNC_PREFIX);
 }
 
 /**
@@ -873,18 +887,351 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
   };
 }
 
+function parseAnyDateValue(val: unknown): string | null {
+  if (typeof val === 'number' && Number.isFinite(val)) {
+    // Apple Swift Codable default Date = seconds since 2001-01-01 UTC (~1e8..9.99e8 for years 2004..2032)
+    if (val >= 100_000_000 && val < 1_000_000_000) {
+      return formatYmd(new Date((val + 978307200) * 1000));
+    }
+    // Unix epoch seconds
+    if (val >= 1_000_000_000 && val < 4_200_000_000) {
+      return formatYmd(new Date(val * 1000));
+    }
+    // Unix epoch milliseconds
+    if (val >= 1_000_000_000_000 && val < 4_200_000_000_000) {
+      return formatYmd(new Date(val));
+    }
+  }
+  if (typeof val === 'string' && val.trim()) {
+    const s = val.trim();
+    const isoPrefix = s.match(/^(\d{4}-\d{2}-\d{2})T/);
+    if (isoPrefix) return isoPrefix[1];
+    return parseFlexibleDate(s);
+  }
+  return null;
+}
+
+function parseCsvRow(line: string): string[] {
+  const out: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === '"') {
+      if (inQuotes && line[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === ',' && !inQuotes) {
+      out.push(cur.trim());
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+export function parseStructuredExternalData(
+  rawText: string,
+  fallbackTodayYmd = formatYmd(new Date())
+):
+  | { mode: 'full_backup'; store: AppStorage }
+  | { mode: 'single_profile'; sourcePlayer: 'P1' | 'P2'; profile: ProfileData }
+  | { mode: 'external_cards'; cards: UserCard[]; missingDateCount: number }
+  | null {
+  const trimmed = rawText.trim();
+  if (!trimmed) return null;
+
+  // 1. JSON formats: Card Pilot Full Backup, Card Pilot Single-Player (P1/P2), or 3rd-party App JSON (e.g. Reward Radar / CardPointers)
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown> | unknown[];
+
+      if (!Array.isArray(parsed) && parsed && typeof parsed === 'object') {
+        // Card Pilot full P1+P2 backup
+        if (
+          parsed.P1 &&
+          parsed.P2 &&
+          typeof parsed.P1 === 'object' &&
+          typeof parsed.P2 === 'object' &&
+          Array.isArray((parsed.P1 as ProfileData).cards) &&
+          Array.isArray((parsed.P2 as ProfileData).cards)
+        ) {
+          return {
+            mode: 'full_backup',
+            store: {
+              activePlayer: parsed.activePlayer === 'P2' ? 'P2' : 'P1',
+              P1: parsed.P1 as ProfileData,
+              P2: parsed.P2 as ProfileData,
+            },
+          };
+        }
+
+        // Card Pilot single-player backup (P1 or P2 exported independently)
+        if (
+          parsed.profile &&
+          typeof parsed.profile === 'object' &&
+          Array.isArray((parsed.profile as ProfileData).cards)
+        ) {
+          return {
+            mode: 'single_profile',
+            sourcePlayer: parsed.exportedPlayer === 'P2' ? 'P2' : 'P1',
+            profile: parsed.profile as ProfileData,
+          };
+        }
+      }
+
+      // Extract card list from top-level array or common wrapper keys (cards, userCards, myCards, items, data)
+      let rawArray: unknown[] | null = Array.isArray(parsed) ? parsed : null;
+      if (!rawArray && parsed && typeof parsed === 'object') {
+        for (const key of ['cards', 'userCards', 'myCards', 'wallet', 'items', 'data']) {
+          const candidate = (parsed as Record<string, unknown>)[key];
+          if (Array.isArray(candidate)) {
+            rawArray = candidate;
+            break;
+          }
+        }
+      }
+
+      if (rawArray && rawArray.length > 0) {
+        const cards: UserCard[] = [];
+        let missingDateCount = 0;
+
+        for (const elem of rawArray) {
+          if (!elem || typeof elem !== 'object') continue;
+          const obj = elem as Record<string, unknown>;
+
+          // Native Card Pilot UserCard array
+          if (
+            typeof obj.name === 'string' &&
+            typeof obj.openedDate === 'string' &&
+            typeof obj.issuer === 'string' &&
+            typeof obj.reportsToPersonal === 'boolean'
+          ) {
+            cards.push({
+              ...(obj as unknown as UserCard),
+              id: typeof obj.id === 'string' && obj.id ? obj.id : crypto.randomUUID(),
+            });
+            continue;
+          }
+
+          const rawName =
+            obj.customName ??
+            obj.cardName ??
+            obj.card_name ??
+            obj.displayName ??
+            obj.productName ??
+            obj.cardTitle ??
+            obj.name ??
+            obj.title ??
+            obj.card;
+          if (typeof rawName !== 'string' || !rawName.trim()) continue;
+
+          const rawIssuer = obj.issuer ?? obj.bank ?? obj.institution;
+          const fullLookupName =
+            typeof rawIssuer === 'string' &&
+            rawIssuer.trim() &&
+            !rawName.toLowerCase().includes(rawIssuer.trim().toLowerCase())
+              ? `${rawIssuer.trim()} ${rawName.trim()}`
+              : rawName.trim();
+
+          const rawOpen =
+            obj.openedDate ??
+            obj.openDate ??
+            obj.open_date ??
+            obj.dateOpened ??
+            obj.date_opened ??
+            obj.applicationDate ??
+            obj.approvedDate ??
+            obj.startDate ??
+            obj.anniversaryDate ??
+            obj.createdAt ??
+            obj.created_at ??
+            obj.date;
+
+          let openedYmd = parseAnyDateValue(rawOpen);
+          if (!openedYmd) {
+            openedYmd = fallbackTodayYmd;
+            missingDateCount++;
+          }
+
+          const rawFee = obj.annualFee ?? obj.annual_fee ?? obj.fee;
+          const explicitFee =
+            typeof rawFee === 'number' && Number.isFinite(rawFee)
+              ? Math.max(0, rawFee)
+              : typeof rawFee === 'string' && /^\$?\d+(?:\.\d+)?$/.test(rawFee.trim())
+              ? Math.max(0, Number(rawFee.trim().replace('$', '')))
+              : null;
+
+          const closedDate = parseAnyDateValue(
+            obj.closedDate ?? obj.closeDate ?? obj.closed_date ?? obj.dateClosed
+          ) ?? undefined;
+
+          const isClosed =
+            obj.closed === true ||
+            obj.isClosed === true ||
+            obj.isArchived === true ||
+            obj.isActive === false ||
+            Boolean(closedDate) ||
+            (typeof obj.status === 'string' &&
+              /^(?:closed|canceled|cancelled|inactive|已关|关卡)$/i.test(obj.status.trim()));
+
+          const isAu =
+            obj.isAu === true ||
+            obj.authorizedUser === true ||
+            (typeof obj.kind === 'string' && /^au$/i.test(obj.kind)) ||
+            (typeof obj.type === 'string' && /authorized|\bau\b|副卡/i.test(obj.type)) ||
+            (typeof obj.role === 'string' && /authorized|\bau\b|副卡/i.test(obj.role));
+
+          const isBiz =
+            obj.isBusiness === true ||
+            (typeof obj.kind === 'string' && /business|biz|商/i.test(obj.kind)) ||
+            (typeof obj.type === 'string' && /business|biz|商/i.test(obj.type)) ||
+            (typeof obj.cardType === 'string' && /business|biz|商/i.test(obj.cardType));
+
+          const decoratedName = `${fullLookupName}${isAu ? ' (AU)' : isBiz ? ' Business' : ''}`;
+          const built = buildUserCardFromNameAndDate(
+            decoratedName,
+            openedYmd,
+            explicitFee,
+            isClosed,
+            closedDate
+          );
+          if (built) cards.push(built);
+        }
+
+        if (cards.length > 0) {
+          return { mode: 'external_cards', cards, missingDateCount };
+        }
+      }
+    } catch {
+      // Not valid JSON; continue
+    }
+  }
+
+  // 2. Header-based CSV (CardPointers / Travel Freely / Notion / Excel / Numbers / future Reward Radar CSV)
+  const csvLines = trimmed
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+  if (csvLines.length >= 2 && csvLines[0].includes(',')) {
+    const headers = parseCsvRow(csvLines[0]).map((h) => h.toLowerCase().replace(/^\ufeff/, ''));
+    const nameCol = headers.findIndex((h) =>
+      /^(?:card(?:\s*name)?|name|product(?:\s*name)?|title|custom\s*name|卡名|卡片(?:名称)?)$/.test(h)
+    );
+    const openCol = headers.findIndex((h) =>
+      /^(?:open(?:ed)?(?:\s*date)?|date\s*opened|approved(?:\s*date)?|application\s*date|start\s*date|anniversary(?:\s*date)?|date|开卡(?:日|日期)?)$/.test(
+        h
+      )
+    );
+
+    if (nameCol >= 0 && headers.length >= 2) {
+      const issuerCol = headers.findIndex((h) => /^(?:issuer|bank|institution|发卡行|银行)$/.test(h));
+      const feeCol = headers.findIndex((h) => /^(?:annual\s*fee|fee|af|年费)$/.test(h));
+      const statusCol = headers.findIndex((h) => /^(?:status|state|状态)$/.test(h));
+      const closeCol = headers.findIndex((h) =>
+        /^(?:close(?:d)?(?:\s*date)?|date\s*closed|关卡(?:日|日期)?)$/.test(h)
+      );
+      const kindCol = headers.findIndex((h) =>
+        /^(?:type|card\s*type|kind|ownership|responsibility|role|类型)$/.test(h)
+      );
+
+      const cards: UserCard[] = [];
+      let missingDateCount = 0;
+
+      for (let r = 1; r < csvLines.length; r++) {
+        const row = parseCsvRow(csvLines[r]);
+        const rawName = row[nameCol]?.trim();
+        if (!rawName) continue;
+
+        const issuerVal = issuerCol >= 0 ? row[issuerCol]?.trim() : '';
+        const fullName =
+          issuerVal && !rawName.toLowerCase().includes(issuerVal.toLowerCase())
+            ? `${issuerVal} ${rawName}`
+            : rawName;
+
+        const openRaw = openCol >= 0 ? row[openCol]?.trim() : '';
+        let openYmd = parseAnyDateValue(openRaw);
+        if (!openYmd) {
+          openYmd = fallbackTodayYmd;
+          missingDateCount++;
+        }
+
+        const closeRaw = closeCol >= 0 ? row[closeCol]?.trim() : '';
+        const closedDate = parseAnyDateValue(closeRaw) ?? undefined;
+
+        const statusRaw = statusCol >= 0 ? row[statusCol]?.trim() : '';
+        const isClosed =
+          Boolean(closedDate) ||
+          /^(?:closed|canceled|cancelled|inactive|archived|已关|关卡)$/i.test(statusRaw);
+
+        const feeRaw = feeCol >= 0 ? row[feeCol]?.trim().replace(/[$,]/g, '') : '';
+        const explicitFee =
+          feeRaw && /^\d+(?:\.\d+)?$/.test(feeRaw) ? Math.max(0, Math.round(Number(feeRaw))) : null;
+
+        const kindRaw = kindCol >= 0 ? row[kindCol]?.trim() : '';
+        const isAu = /authorized|\bau\b|副卡/i.test(kindRaw);
+        const isBiz = /business|\bbiz\b|商/i.test(kindRaw);
+
+        const built = buildUserCardFromNameAndDate(
+          `${fullName}${isAu ? ' (AU)' : isBiz ? ' Business' : ''}`,
+          openYmd,
+          explicitFee,
+          isClosed,
+          closedDate
+        );
+        if (built) cards.push(built);
+      }
+
+      if (cards.length > 0) {
+        return { mode: 'external_cards', cards, missingDateCount };
+      }
+    }
+  }
+
+  return null;
+}
+
 /**
- * Unified smart text importer: routes CP1 sync codes, full credit report dumps,
- * or spreadsheet/Notion "Card + Date" lines automatically.
+ * Unified smart text importer: routes CP1 / CP1P sync codes, JSON/CSV backups & app exports,
+ * full credit report dumps, or spreadsheet/Notion "Card + Date" lines automatically.
  */
 export function smartParseImportText(rawText: string):
   | { mode: 'sync'; store: AppStorage }
+  | { mode: 'sync_single'; sourcePlayer: 'P1' | 'P2'; profile: ProfileData }
+  | { mode: 'external_cards'; cards: UserCard[]; missingDateCount: number }
   | { mode: 'credit_report'; result: CreditReportParseResult }
   | { mode: 'bulk_lines'; cards: UserCard[] } {
   const trimmed = rawText.trim();
-  if (isSyncCodeText(trimmed)) {
+  if (trimmed.startsWith(SINGLE_SYNC_PREFIX)) {
+    const single = decodeSingleProfileSyncCode(trimmed);
+    if (single) return { mode: 'sync_single', ...single };
+  }
+  if (trimmed.startsWith(SYNC_PREFIX)) {
     const store = decodeSyncCode(trimmed);
     if (store) return { mode: 'sync', store };
+  }
+
+  const structured = parseStructuredExternalData(trimmed);
+  if (structured) {
+    if (structured.mode === 'full_backup') {
+      return { mode: 'sync', store: structured.store };
+    }
+    if (structured.mode === 'single_profile') {
+      return {
+        mode: 'sync_single',
+        sourcePlayer: structured.sourcePlayer,
+        profile: structured.profile,
+      };
+    }
+    return structured;
   }
 
   if (isLikelyCreditReportDump(trimmed)) {
@@ -1056,6 +1403,54 @@ function base64UrlToUtf8(b64url: string): string {
     bytes[i] = binary.charCodeAt(i);
   }
   return new TextDecoder().decode(bytes);
+}
+
+interface CompactSingleSyncPayload {
+  p: 'P1' | 'P2';
+  d: CompactProfile;
+}
+
+export function encodeSingleProfileSyncCode(
+  profile: ProfileData,
+  sourcePlayer: 'P1' | 'P2'
+): string {
+  const payload: CompactSingleSyncPayload = {
+    p: sourcePlayer,
+    d: packProfile(profile),
+  };
+  return `${SINGLE_SYNC_PREFIX}${utf8ToBase64Url(JSON.stringify(payload))}`;
+}
+
+export function decodeSingleProfileSyncCode(
+  rawCode: string
+): { sourcePlayer: 'P1' | 'P2'; profile: ProfileData } | null {
+  try {
+    const trimmed = rawCode.trim();
+    if (!trimmed.startsWith(SINGLE_SYNC_PREFIX)) return null;
+    const json = base64UrlToUtf8(trimmed.slice(SINGLE_SYNC_PREFIX.length).trim());
+    const parsed = JSON.parse(json) as CompactSingleSyncPayload;
+    const profile = unpackProfile(parsed.d);
+    if (!profile) return null;
+    return {
+      sourcePlayer: parsed.p === 'P2' ? 'P2' : 'P1',
+      profile,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function buildSingleProfileBackupJson(
+  profile: ProfileData,
+  player: 'P1' | 'P2',
+  exportedAt: string
+): SingleProfileBackupJson {
+  return {
+    kind: 'card_pilot_single_profile_v1',
+    exportedPlayer: player,
+    exportedAt,
+    profile,
+  };
 }
 
 export function encodeSyncCode(store: AppStorage): string {

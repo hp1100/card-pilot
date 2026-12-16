@@ -55,9 +55,13 @@ import {
   getUserCardDowngrade,
   inferIssuerFromName,
   isCardIn524,
+  isCardOpenedBy,
   mergeImportedCards,
+  parseLocalDate,
 } from './utils/ruleEngine';
 import {
+  buildSingleProfileBackupJson,
+  encodeSingleProfileSyncCode,
   encodeSyncCode,
   formatReportImportSummary,
   parseCreditReportText,
@@ -455,6 +459,9 @@ export const App: React.FC = () => {
   const [targetCardId, setTargetCardId] = useState<string>('');
   const [walletFilter, setWalletFilter] = useState<WalletFilter>('all');
   const [walletMenuOpen, setWalletMenuOpen] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [simDateYmd, setSimDateYmd] = useState<string>(() => formatYmd(new Date()));
+  const [simBarOpen, setSimBarOpen] = useState(false);
   const [addFormManualOpen, setAddFormManualOpen] = useState(false);
   const [showAllFees, setShowAllFees] = useState(false);
   const [feeHighlight, setFeeHighlight] = useState(false);
@@ -505,6 +512,7 @@ export const App: React.FC = () => {
   const pasteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
   const walletMenuRef = useRef<HTMLDivElement | null>(null);
+  const exportMenuRef = useRef<HTMLDivElement | null>(null);
   const feeSectionRef = useRef<HTMLElement | null>(null);
 
   const en = lang === 'en';
@@ -555,6 +563,9 @@ export const App: React.FC = () => {
       }
       if (walletMenuRef.current && !walletMenuRef.current.contains(e.target as Node)) {
         setWalletMenuOpen(false);
+      }
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
       }
     };
     document.addEventListener('mousedown', onClickOutside);
@@ -745,31 +756,10 @@ export const App: React.FC = () => {
     setImportNotice({ tone, zh: zhText, en: enText });
   };
 
-  const handleCopySyncCode = () => {
-    const code = encodeSyncCode(store);
-    const onCopied = () => {
-      showTransientNotice(
-        'ok',
-        '已复制跨端同步码！可在系统 Safari 或电脑端点击「导入信报 / 粘贴」直接粘贴恢复 P1/P2 数据。',
-        'Sync code copied! Open "Import / Paste" in Safari or desktop and paste to restore P1 & P2.'
-      );
-    };
-
-    if (navigator.clipboard?.writeText) {
-      navigator.clipboard.writeText(code).then(onCopied).catch(() => {
-        const ta = document.createElement('textarea');
-        ta.value = code;
-        ta.style.position = 'fixed';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand('copy');
-        document.body.removeChild(ta);
-        onCopied();
-      });
-    } else {
+  const copyTextToClipboard = (text: string, onCopied: () => void) => {
+    const fallbackCopy = () => {
       const ta = document.createElement('textarea');
-      ta.value = code;
+      ta.value = text;
       ta.style.position = 'fixed';
       ta.style.opacity = '0';
       document.body.appendChild(ta);
@@ -777,12 +767,41 @@ export const App: React.FC = () => {
       document.execCommand('copy');
       document.body.removeChild(ta);
       onCopied();
+    };
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(text).then(onCopied).catch(fallbackCopy);
+    } else {
+      fallbackCopy();
     }
   };
 
-  const handleBulkImport = () => {
-    const trimmed = pasteText.trim();
-    if (!trimmed) return;
+  const handleCopySyncCode = (scope: 'single' | 'all' = 'all') => {
+    if (scope === 'single') {
+      const player = store.activePlayer;
+      const code = encodeSingleProfileSyncCode(store[player], player);
+      copyTextToClipboard(code, () => {
+        showTransientNotice(
+          'ok',
+          `已复制 ${player} 单人同步码（${store[player].cards.length} 张卡）！粘贴时仅写入目标设备当前选中的卡包，不覆盖另一方。`,
+          `Copied ${player}-only sync code (${store[player].cards.length} cards)! Restores into whichever P1/P2 tab is active without overwriting the other.`
+        );
+      });
+      return;
+    }
+
+    const code = encodeSyncCode(store);
+    copyTextToClipboard(code, () => {
+      showTransientNotice(
+        'ok',
+        '已复制 P1+P2 全量跨端同步码！可在系统 Safari 或电脑端点击「导入信报 / 粘贴」直接粘贴恢复。',
+        'Copied P1+P2 full sync code! Open "Import / Paste" in Safari or desktop and paste to restore.'
+      );
+    });
+  };
+
+  const applyImportedTextPayload = (rawInput: string): boolean => {
+    const trimmed = rawInput.trim();
+    if (!trimmed) return false;
     const parsed = smartParseImportText(trimmed);
 
     if (parsed.mode === 'sync') {
@@ -797,10 +816,69 @@ export const App: React.FC = () => {
       const totalRestored = parsed.store.P1.cards.length + parsed.store.P2.cards.length;
       showTransientNotice(
         'ok',
-        `已通过跨端同步码恢复数据（P1/P2 共 ${totalRestored} 张卡）。`,
-        `Restored wallet from sync code (${totalRestored} card${totalRestored === 1 ? '' : 's'} across P1/P2).`
+        `已恢复 P1+P2 全量备份（共 ${totalRestored} 张卡）。`,
+        `Restored full P1+P2 backup (${totalRestored} card${totalRestored === 1 ? '' : 's'} total).`
       );
-      return;
+      return true;
+    }
+
+    if (parsed.mode === 'sync_single') {
+      const targetPlayer = store.activePlayer;
+      const migratedIncoming = migrateProfileCards(parsed.profile.cards || []);
+      setStore((prev) => {
+        const cur = prev[targetPlayer];
+        const wasCurEmpty = cur.cards.length === 0;
+        return {
+          ...prev,
+          [targetPlayer]: {
+            state: wasCurEmpty ? parsed.profile.state || cur.state : cur.state,
+            hasBoaRelationship: wasCurEmpty
+              ? parsed.profile.hasBoaRelationship
+              : cur.hasBoaRelationship,
+            excludeAuFrom524: wasCurEmpty ? parsed.profile.excludeAuFrom524 : cur.excludeAuFrom524,
+            cards: mergeImportedCards(cur.cards, migratedIncoming),
+          },
+        };
+      });
+      setPasteText('');
+      setPasteOpen(false);
+      setMobileTab('rules');
+      const otherPlayer = targetPlayer === 'P1' ? 'P2' : 'P1';
+      showTransientNotice(
+        'ok',
+        `已将单人卡包（${migratedIncoming.length} 张卡）导入至当前 ${targetPlayer}（${otherPlayer} 数据保持不变）。`,
+        `Imported single-player wallet (${migratedIncoming.length} card${
+          migratedIncoming.length === 1 ? '' : 's'
+        }) into ${targetPlayer} (${otherPlayer} kept intact).`
+      );
+      return true;
+    }
+
+    if (parsed.mode === 'external_cards') {
+      const wasEmpty = profile.cards.length === 0;
+      const migrated = migrateProfileCards(parsed.cards);
+      updateProfile({ cards: mergeImportedCards(profile.cards, migrated) });
+      setPasteText('');
+      setPasteOpen(false);
+      if (wasEmpty) setMobileTab('rules');
+      const missingNoteZh =
+        parsed.missingDateCount > 0
+          ? `（其中 ${parsed.missingDateCount} 张原文件未含开卡日，已暂填今天，可点铅笔修改）`
+          : '';
+      const missingNoteEn =
+        parsed.missingDateCount > 0
+          ? ` (${parsed.missingDateCount} card${
+              parsed.missingDateCount === 1 ? '' : 's'
+            } lacked an open date and defaulted to today — tap edit to adjust)`
+          : '';
+      showTransientNotice(
+        'ok',
+        `已导入外部 JSON/CSV 卡片 ${migrated.length} 张至 ${store.activePlayer}${missingNoteZh}。`,
+        `Imported ${migrated.length} card${migrated.length === 1 ? '' : 's'} from JSON/CSV into ${
+          store.activePlayer
+        }${missingNoteEn}.`
+      );
+      return true;
     }
 
     if (parsed.mode === 'credit_report') {
@@ -818,16 +896,16 @@ export const App: React.FC = () => {
         formatReportImportSummary(parsed.result, 'zh'),
         formatReportImportSummary(parsed.result, 'en')
       );
-      return;
+      return true;
     }
 
     if (parsed.cards.length === 0) {
       showTransientNotice(
         'warn',
-        '未识别到有效的「卡名 + 开卡日期」、信报文本或同步码。',
-        'No recognizable card + open date lines or sync code found.'
+        '未识别到有效的「卡名 + 开卡日期」、信报文本、JSON/CSV 或同步码。',
+        'No recognizable card + open date lines, credit report, JSON/CSV, or sync code found.'
       );
-      return;
+      return false;
     }
 
     const wasEmpty = profile.cards.length === 0;
@@ -837,12 +915,26 @@ export const App: React.FC = () => {
     if (wasEmpty) setMobileTab('rules');
     showTransientNotice(
       'ok',
-      `已识别并导入 ${parsed.cards.length} 张卡片。`,
-      `Imported ${parsed.cards.length} card${parsed.cards.length === 1 ? '' : 's'}.`
+      `已识别并导入 ${parsed.cards.length} 张卡片至 ${store.activePlayer}。`,
+      `Imported ${parsed.cards.length} card${parsed.cards.length === 1 ? '' : 's'} into ${
+        store.activePlayer
+      }.`
     );
+    return true;
   };
 
-  const processPdfFile = async (file: File) => {
+  const handleBulkImport = () => {
+    applyImportedTextPayload(pasteText);
+  };
+
+  const processUploadedFile = async (file: File) => {
+    const lowerName = file.name.toLowerCase();
+    if (lowerName.endsWith('.json') || lowerName.endsWith('.csv') || file.type === 'application/json' || file.type === 'text/csv') {
+      const text = await file.text();
+      applyImportedTextPayload(text);
+      return;
+    }
+
     setPdfParsing(true);
     try {
       const rawText = await extractTextFromPdfFile(file);
@@ -878,49 +970,58 @@ export const App: React.FC = () => {
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
-    void processPdfFile(file);
+    void processUploadedFile(file);
   };
 
-  const handleExportJson = () => {
-    const blob = new Blob([JSON.stringify(store, null, 2)], { type: 'application/json' });
+  const handleExportJson = (scope: 'single' | 'all' = 'all') => {
+    const dateTag = formatYmd(new Date());
+    const payload =
+      scope === 'single'
+        ? buildSingleProfileBackupJson(store[store.activePlayer], store.activePlayer, dateTag)
+        : store;
+    const filename =
+      scope === 'single'
+        ? `card-pilot-${store.activePlayer.toLowerCase()}-${dateTag}.json`
+        : `card-pilot-p1-p2-${dateTag}.json`;
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `card-pilot-backup-${formatYmd(new Date())}.json`;
+    a.download = filename;
     a.click();
     URL.revokeObjectURL(url);
   };
 
   const handleImportJson = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result)) as AppStorage;
-        if (parsed && parsed.P1 && parsed.P2) {
-          setStore({
-            ...parsed,
-            P1: { ...parsed.P1, cards: migrateProfileCards(parsed.P1.cards || []) },
-            P2: { ...parsed.P2, cards: migrateProfileCards(parsed.P2.cards || []) },
-          });
-        }
-      } catch {
-        alert(en ? 'Invalid JSON backup file' : 'JSON 文件格式不正确');
-      }
-    };
-    reader.readAsText(file);
     e.target.value = '';
+    if (!file) return;
+    void processUploadedFile(file);
   };
 
   const today = useMemo(() => new Date(), []);
+  const todayYmd = useMemo(() => formatYmd(today), [today]);
+  const evalDate = useMemo(
+    () => parseLocalDate(simDateYmd || todayYmd),
+    [simDateYmd, todayYmd]
+  );
+  const isTimeTravel = simDateYmd !== todayYmd;
   const useEx = isChaseMostlyExOnly(profile.state);
 
-  const evaluation = useMemo(
+  const realTodayEvaluation = useMemo(
     () => evaluateAllRules(profile, today, lang),
     [profile, today, lang]
   );
+
+  const evaluation = useMemo(
+    () => evaluateAllRules(profile, evalDate, lang),
+    [profile, evalDate, lang]
+  );
   const feeTimeline = useMemo(
+    () => computeAnnualFeeTimeline(profile.cards, evalDate, lang),
+    [profile.cards, evalDate, lang]
+  );
+  const realTodayFeeTimeline = useMemo(
     () => computeAnnualFeeTimeline(profile.cards, today, lang),
     [profile.cards, today, lang]
   );
@@ -940,8 +1041,8 @@ export const App: React.FC = () => {
     if (!targetCardId) return null;
     const target = CARD_CATALOG.find((c) => c.id === targetCardId);
     if (!target) return null;
-    return checkTargetCardEligibility(target, profile, today, lang);
-  }, [targetCardId, profile, today, lang]);
+    return checkTargetCardEligibility(target, profile, evalDate, lang);
+  }, [targetCardId, profile, evalDate, lang]);
 
   const sortedCards = useMemo(
     () => [...profile.cards].sort((a, b) => b.openedDate.localeCompare(a.openedDate)),
@@ -954,18 +1055,18 @@ export const App: React.FC = () => {
     let business = 0;
     let closed = 0;
     for (const c of sortedCards) {
-      if (isCardIn524(c, today, profile.excludeAuFrom524, useEx)) in524++;
+      if (isCardIn524(c, evalDate, profile.excludeAuFrom524, useEx)) in524++;
       if (c.closed) closed++;
       else active++;
       if (c.kind === 'business') business++;
     }
     return { all: sortedCards.length, in524, active, business, closed };
-  }, [sortedCards, today, profile.excludeAuFrom524, useEx]);
+  }, [sortedCards, evalDate, profile.excludeAuFrom524, useEx]);
 
   const filteredCards = useMemo(() => {
     switch (walletFilter) {
       case 'in524':
-        return sortedCards.filter((c) => isCardIn524(c, today, profile.excludeAuFrom524, useEx));
+        return sortedCards.filter((c) => isCardIn524(c, evalDate, profile.excludeAuFrom524, useEx));
       case 'active':
         return sortedCards.filter((c) => !c.closed);
       case 'business':
@@ -975,14 +1076,21 @@ export const App: React.FC = () => {
       default:
         return sortedCards;
     }
-  }, [sortedCards, walletFilter, today, profile.excludeAuFrom524, useEx]);
+  }, [sortedCards, walletFilter, evalDate, profile.excludeAuFrom524, useEx]);
 
-  // Smart height adaptation: hug content naturally when <=6 visible cards, stretch flush with Right Column when >=7 cards
-  const shouldStretchWallet = sortedCards.length > 0 && filteredCards.length >= 7;
+  const isAddFormOpen = profile.cards.length < 5 || addFormManualOpen;
+
+  // Adaptive 12-col Grid:
+  // - Compact wallets (0–5 cards, Quick-Pick closed): Row 1 pairs Wallet (5 cols) flush with Rules (7 cols),
+  //   and State Bureau Guide expands to full-width Row 2 (12 cols) — eliminating any bottom-left void!
+  // - Tall wallets (>=6 visible cards or Quick-Pick open): Wallet spans Row 1 + Row 2 (5 cols) flush alongside Rules + Bureau (7 cols).
+  const isTallTwoRowWallet = filteredCards.length >= 6 || (isAddFormOpen && quickPickOpen);
+  const shouldStretchWallet =
+    sortedCards.length > 0 && filteredCards.length >= 6 && !(isAddFormOpen && quickPickOpen);
 
   const urgentFeeItems = useMemo(
-    () => feeTimeline.filter((item) => item.daysFromToday <= 30),
-    [feeTimeline]
+    () => realTodayFeeTimeline.filter((item) => item.daysFromToday <= 30),
+    [realTodayFeeTimeline]
   );
 
   const feeBannerSignature = useMemo(
@@ -1018,8 +1126,6 @@ export const App: React.FC = () => {
       hiddenFeeCount: Math.max(0, feeTimeline.length - defaultSlice.length),
     };
   }, [feeTimeline, showAllFees]);
-
-  const isAddFormOpen = profile.cards.length < 3 || addFormManualOpen;
 
   const handleJumpToFees = () => {
     setMobileTab('fees');
@@ -1197,8 +1303,8 @@ export const App: React.FC = () => {
               ))}
             </div>
 
-            {/* State Selector (Crisp visual pill + 16px native overlay select so iOS never auto-zooms or wraps) */}
-            <div className="relative h-8 rounded-lg border border-zinc-200/80 bg-white px-2 sm:px-2.5 text-xs font-medium text-zinc-700 shadow-[0_1px_2px_rgba(0,0,0,0.02)] inline-flex items-center gap-1 focus-within:border-zinc-400">
+            {/* State Selector (Crisp visual pill + 16px native overlay select clipped via overflow-hidden so hit-box never bleeds onto adjacent buttons) */}
+            <div className="relative overflow-hidden h-8 rounded-lg border border-zinc-200/80 bg-white px-2 sm:px-2.5 text-xs font-medium text-zinc-700 shadow-[0_1px_2px_rgba(0,0,0,0.02)] inline-flex items-center gap-1 focus-within:border-zinc-400">
               <span className="sm:hidden tabular-nums">{profile.state}</span>
               <span className="hidden sm:inline truncate max-w-[148px]">
                 {getStateDisplayName(
@@ -1211,7 +1317,7 @@ export const App: React.FC = () => {
                 aria-label={en ? 'State' : '所在州'}
                 value={profile.state}
                 onChange={(e) => updateProfile({ state: e.target.value })}
-                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                className="absolute inset-0 w-full h-full min-w-0 max-w-full opacity-0 cursor-pointer"
               >
                 {US_STATES.map((s) => (
                   <option key={s.code} value={s.code}>
@@ -1232,19 +1338,85 @@ export const App: React.FC = () => {
               <span className="hidden sm:inline">{en ? 'Import / Paste' : '导入信报 / 粘贴'}</span>
             </button>
 
-            <button
-              type="button"
-              onClick={handleExportJson}
-              title={en ? 'Export JSON backup' : '导出 JSON 备份'}
-              className="hidden sm:inline-flex h-8 px-2 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs text-zinc-600 shadow-[0_1px_2px_rgba(0,0,0,0.02)] items-center transition-colors"
-            >
-              <Download className="w-3.5 h-3.5" />
-            </button>
+            {/* Export Menu (Separate P1/P2 vs Full Backup + Sync Codes) */}
+            <div ref={exportMenuRef} className="relative hidden sm:block">
+              <button
+                type="button"
+                onClick={() => setExportMenuOpen((v) => !v)}
+                aria-label={en ? 'Export options' : '导出备份选项'}
+                title={en ? 'Export P1 / P2 or full JSON backup' : '分开导出 P1 / P2 或全量备份'}
+                className="inline-flex h-8 px-2 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs text-zinc-600 shadow-[0_1px_2px_rgba(0,0,0,0.02)] items-center gap-0.5 transition-colors"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <ChevronDown className="w-2.5 h-2.5 text-zinc-400" />
+              </button>
+              {exportMenuOpen && (
+                <div className="absolute right-0 z-30 mt-1 w-56 rounded-lg border border-zinc-200/80 bg-white shadow-md py-1 text-xs tabular-nums">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleExportJson('single');
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-zinc-800 hover:bg-zinc-50 flex items-center justify-between gap-2"
+                  >
+                    <span className="inline-flex items-center gap-2 font-medium">
+                      <Download className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                      {en
+                        ? `Export ${store.activePlayer} Only (.json)`
+                        : `仅导出当前 ${store.activePlayer} 卡包 (.json)`}
+                    </span>
+                    <span className="text-[11px] text-zinc-400">({profile.cards.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleExportJson('all');
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-zinc-700 hover:bg-zinc-50 flex items-center justify-between gap-2"
+                  >
+                    <span className="inline-flex items-center gap-2">
+                      <Download className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                      {en ? 'Export P1 + P2 All (.json)' : '导出 P1 + P2 全部 (.json)'}
+                    </span>
+                    <span className="text-[11px] text-zinc-400">
+                      ({store.P1.cards.length}+{store.P2.cards.length})
+                    </span>
+                  </button>
+                  <div className="my-1 border-t border-zinc-100" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleCopySyncCode('single');
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    {en
+                      ? `Copy ${store.activePlayer} Sync Code`
+                      : `仅复制 ${store.activePlayer} 单人同步码`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      handleCopySyncCode('all');
+                    }}
+                    className="w-full px-3 py-1.5 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
+                  >
+                    <Copy className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    {en ? 'Copy P1 + P2 Sync Code' : '复制 P1 + P2 全量同步码'}
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              title={en ? 'Restore JSON backup' : '恢复 JSON 备份'}
+              title={en ? 'Import JSON / CSV backup' : '导入 JSON / CSV 卡包文件'}
               className="hidden sm:inline-flex h-8 px-2 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs text-zinc-600 shadow-[0_1px_2px_rgba(0,0,0,0.02)] items-center transition-colors"
             >
               <Upload className="w-3.5 h-3.5" />
@@ -1252,7 +1424,7 @@ export const App: React.FC = () => {
             <input
               ref={fileInputRef}
               type="file"
-              accept="application/json"
+              accept="application/json,text/csv,.json,.csv"
               onChange={handleImportJson}
               className="hidden"
             />
@@ -1291,7 +1463,7 @@ export const App: React.FC = () => {
                 e.preventDefault();
                 setPdfDragActive(false);
                 const dropped = e.dataTransfer.files?.[0];
-                if (dropped) void processPdfFile(dropped);
+                if (dropped) void processUploadedFile(dropped);
               }}
               onClick={() => !pdfParsing && pdfInputRef.current?.click()}
               className={`mb-3 cursor-pointer rounded-lg border border-dashed px-3 py-2.5 transition-colors flex items-center justify-between gap-3 ${
@@ -1309,8 +1481,8 @@ export const App: React.FC = () => {
                         ? 'Parsing credit report PDF locally in browser…'
                         : '正在浏览器本地内存解析信报 PDF…'
                       : en
-                      ? 'Upload Credit Report PDF (Experian / Equifax / TransUnion / AnnualCreditReport)'
-                      : '点击或拖入信报 PDF（支持 Experian / Equifax / TransUnion / AnnualCreditReport）'}
+                      ? 'Upload Credit Report PDF or JSON / CSV Card List'
+                      : '点击或拖入信报 PDF（三大局 / AnnualCreditReport）或 JSON / CSV 卡表'}
                   </span>
                 </div>
                 <div className="mt-0.5 text-[11px] text-zinc-500 flex items-center gap-1">
@@ -1323,12 +1495,12 @@ export const App: React.FC = () => {
                 </div>
               </div>
               <span className="shrink-0 px-2.5 py-1 rounded-md bg-white border border-zinc-200/80 text-xs font-medium text-zinc-700 shadow-2xs">
-                {pdfParsing ? (en ? 'Parsing…' : '解析中…') : en ? 'Choose PDF' : '选择 PDF'}
+                {pdfParsing ? (en ? 'Parsing…' : '解析中…') : en ? 'Choose File' : '选择文件'}
               </span>
               <input
                 ref={pdfInputRef}
                 type="file"
-                accept="application/pdf,.pdf"
+                accept="application/pdf,.pdf,application/json,.json,text/csv,.csv"
                 onChange={handlePdfInputChange}
                 className="hidden"
               />
@@ -1350,17 +1522,27 @@ export const App: React.FC = () => {
               <div className="flex items-center gap-2 flex-wrap">
                 <span className="text-xs text-zinc-400 tabular-nums">
                   {en
-                    ? 'Auto-detects Credit Reports, "Card + Date" lines & CP1: Sync Codes'
-                    : '自动识别信报全文、「卡名+日期」及 CP1: 跨端同步码'}
+                    ? 'Auto-detects Credit Reports, CSV/JSON, "Card + Date" lines & Sync Codes'
+                    : '自动识别信报全文、CSV/JSON、「卡名+日期」及单人/双人同步码'}
                 </span>
-                {store.P1.cards.length + store.P2.cards.length > 0 && (
+                {profile.cards.length > 0 && (
                   <button
                     type="button"
-                    onClick={handleCopySyncCode}
+                    onClick={() => handleCopySyncCode('single')}
                     className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-200/80 bg-zinc-50 hover:bg-zinc-100 text-[11px] font-medium text-zinc-700 transition-colors"
                   >
                     <Copy className="w-3 h-3 text-zinc-500" />
-                    {en ? 'Copy Sync Code' : '复制跨端同步码'}
+                    {en ? `Copy ${store.activePlayer} Code` : `复制 ${store.activePlayer} 同步码`}
+                  </button>
+                )}
+                {store.P1.cards.length > 0 && store.P2.cards.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleCopySyncCode('all')}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-200/80 bg-zinc-50 hover:bg-zinc-100 text-[11px] font-medium text-zinc-700 transition-colors"
+                  >
+                    <Copy className="w-3 h-3 text-zinc-500" />
+                    {en ? 'Copy P1+P2 Code' : '复制 P1+P2 同步码'}
                   </button>
                 )}
               </div>
@@ -1518,17 +1700,17 @@ export const App: React.FC = () => {
 
         <div
           className={`grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 ${
-            shouldStretchWallet ? 'lg:min-h-[540px]' : 'items-start'
+            shouldStretchWallet ? 'lg:min-h-[540px]' : ''
           }`}
         >
-          {/* LEFT COLUMN: Card Wallet */}
+          {/* GRID ITEM 1 (LEFT): Card Wallet */}
           <div
-            className={`${mobileTab === 'wallet' ? 'block' : 'hidden'} lg:block lg:col-span-5 ${
-              shouldStretchWallet ? 'lg:relative' : 'self-start lg:sticky lg:top-20'
-            }`}
+            className={`${mobileTab === 'wallet' ? 'block' : 'hidden'} lg:flex lg:col-span-5 ${
+              isTallTwoRowWallet ? 'lg:row-span-2' : ''
+            } ${shouldStretchWallet ? 'lg:relative' : ''}`}
           >
             <section
-              className={`${CARD_SURFACE} flex flex-col ${
+              className={`${CARD_SURFACE} w-full flex flex-col ${
                 shouldStretchWallet ? 'lg:absolute lg:inset-0' : ''
               }`}
             >
@@ -1540,7 +1722,7 @@ export const App: React.FC = () => {
                   </span>
                 </h2>
                 <div className="flex items-center gap-1.5">
-                  {profile.cards.length >= 3 && (
+                  {profile.cards.length >= 5 && (
                     <button
                       type="button"
                       onClick={() => setAddFormManualOpen((v) => !v)}
@@ -1574,7 +1756,7 @@ export const App: React.FC = () => {
                       <MoreHorizontal className="w-4 h-4" />
                     </button>
                     {walletMenuOpen && (
-                      <div className="absolute right-0 z-20 mt-1 w-48 rounded-lg border border-zinc-200/80 bg-white shadow-md py-1 text-xs">
+                      <div className="absolute right-0 z-20 mt-1 w-52 rounded-lg border border-zinc-200/80 bg-white shadow-md py-1 text-xs tabular-nums">
                         <button
                           type="button"
                           onClick={() => {
@@ -1585,44 +1767,64 @@ export const App: React.FC = () => {
                           className="w-full px-3 py-2 sm:py-1.5 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
                         >
                           <FileText className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                          {en ? 'Import Report PDF / Paste' : '导入信报 PDF / 粘贴'}
+                          {en ? 'Import PDF / CSV / Paste' : '导入信报 PDF / CSV / 粘贴'}
                         </button>
+                        {profile.cards.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWalletMenuOpen(false);
+                              handleExportJson('single');
+                            }}
+                            className="w-full px-3 py-2 sm:py-1.5 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
+                          >
+                            <Download className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                            {en
+                              ? `Export ${store.activePlayer} Only (.json)`
+                              : `仅导出 ${store.activePlayer} 卡包 (.json)`}
+                          </button>
+                        )}
                         {store.P1.cards.length + store.P2.cards.length > 0 && (
                           <button
                             type="button"
                             onClick={() => {
                               setWalletMenuOpen(false);
-                              handleCopySyncCode();
+                              handleExportJson('all');
+                            }}
+                            className="w-full px-3 py-2 sm:py-1.5 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
+                          >
+                            <Download className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                            {en ? 'Export P1 + P2 All (.json)' : '导出 P1 + P2 全部 (.json)'}
+                          </button>
+                        )}
+                        {profile.cards.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWalletMenuOpen(false);
+                              handleCopySyncCode('single');
                             }}
                             className="w-full px-3 py-2 sm:py-1.5 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
                           >
                             <Copy className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                            {en ? 'Copy Sync Code' : '复制跨端同步码'}
+                            {en
+                              ? `Copy ${store.activePlayer} Sync Code`
+                              : `复制 ${store.activePlayer} 单人同步码`}
                           </button>
                         )}
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setWalletMenuOpen(false);
-                            setPasteOpen(true);
-                            window.setTimeout(() => pasteTextareaRef.current?.focus(), 60);
-                          }}
-                          className="w-full px-3 py-2 sm:py-1.5 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
-                        >
-                          <ClipboardPaste className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                          {en ? 'Paste Sync Code' : '粘贴同步码恢复'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setWalletMenuOpen(false);
-                            handleExportJson();
-                          }}
-                          className="sm:hidden w-full px-3 py-2 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
-                        >
-                          <Download className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                          {en ? 'Export JSON Backup' : '导出 JSON 备份'}
-                        </button>
+                        {store.P1.cards.length > 0 && store.P2.cards.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWalletMenuOpen(false);
+                              handleCopySyncCode('all');
+                            }}
+                            className="w-full px-3 py-2 sm:py-1.5 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
+                          >
+                            <Copy className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                            {en ? 'Copy P1 + P2 Sync Code' : '复制 P1 + P2 全量同步码'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => {
@@ -1632,7 +1834,7 @@ export const App: React.FC = () => {
                           className="sm:hidden w-full px-3 py-2 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
                         >
                           <Upload className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                          {en ? 'Restore JSON Backup' : '恢复 JSON 备份'}
+                          {en ? 'Import JSON / CSV File' : '导入 JSON / CSV 文件'}
                         </button>
                         {profile.cards.length > 0 && (
                           <button
@@ -1735,7 +1937,7 @@ export const App: React.FC = () => {
                         className="h-9 sm:h-8 flex-1 min-w-[130px] sm:w-[124px] sm:flex-none shrink-0 rounded-lg border border-zinc-200/80 px-1.5 text-xs text-zinc-700 tabular-nums focus:outline-none focus:border-zinc-400"
                       />
 
-                      <div className="relative h-9 sm:h-8 shrink-0 rounded-lg border border-zinc-200/80 bg-white px-2 text-xs text-zinc-700 inline-flex items-center gap-1 focus-within:border-zinc-400">
+                      <div className="relative overflow-hidden h-9 sm:h-8 shrink-0 rounded-lg border border-zinc-200/80 bg-white px-2 text-xs text-zinc-700 inline-flex items-center gap-1 focus-within:border-zinc-400">
                         <span>
                           {kind === 'business'
                             ? en
@@ -1754,7 +1956,7 @@ export const App: React.FC = () => {
                           aria-label={en ? 'Card type' : '卡片类型'}
                           value={kind}
                           onChange={(e) => setKind(e.target.value as CardKind)}
-                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                          className="absolute inset-0 w-full h-full min-w-0 max-w-full opacity-0 cursor-pointer"
                         >
                           <option value="personal">{en ? 'Personal' : '个人'}</option>
                           <option value="business">{en ? 'Biz' : '商卡'}</option>
@@ -1776,7 +1978,7 @@ export const App: React.FC = () => {
                       </div>
 
                       {inferredCustomIssuer === 'Amex' && !pickedCatalog && (
-                        <div className="relative h-9 sm:h-8 shrink-0 rounded-lg border border-zinc-200/80 bg-white px-2 text-xs text-zinc-700 inline-flex items-center gap-1 focus-within:border-zinc-400">
+                        <div className="relative overflow-hidden h-9 sm:h-8 shrink-0 rounded-lg border border-zinc-200/80 bg-white px-2 text-xs text-zinc-700 inline-flex items-center gap-1 focus-within:border-zinc-400">
                           <span>
                             {amexSlot === 'charge' ? 'Charge' : en ? 'Credit' : '信用卡'}
                           </span>
@@ -1785,7 +1987,7 @@ export const App: React.FC = () => {
                             aria-label={en ? 'Amex slot type' : 'Amex 卡槽类型'}
                             value={amexSlot}
                             onChange={(e) => setAmexSlot(e.target.value as AmexSlotType)}
-                            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                            className="absolute inset-0 w-full h-full min-w-0 max-w-full opacity-0 cursor-pointer"
                           >
                             <option value="credit">{en ? 'Credit' : '信用卡'}</option>
                             <option value="charge">Charge</option>
@@ -2038,11 +2240,11 @@ export const App: React.FC = () => {
 
               {/* Card List */}
               {sortedCards.length === 0 ? (
-                <div className="py-7 text-center">
+                <div className="flex-1 flex flex-col items-center justify-center py-7 text-center">
                   <p className="text-xs text-zinc-400 mb-3">
                     {en
-                      ? 'Add your cards or import a Credit Report PDF locally to check 5/24, family rules & fee windows'
-                      : '导入信报 PDF / 点选热门卡，自动测算 5/24、家族互斥、各州锁局与退年费窗口'}
+                      ? 'Import a Credit Report PDF or tap Quick Pick to check 5/24, family rules & fee windows'
+                      : '导入信报 PDF 或点选热门卡，自动测算 5/24、家族互斥与退年费日历'}
                   </p>
                   <div className="flex items-center justify-center gap-2 flex-wrap">
                     <button
@@ -2084,7 +2286,8 @@ export const App: React.FC = () => {
                   }`}
                 >
                   {filteredCards.map((card) => {
-                    const in524 = isCardIn524(card, today, profile.excludeAuFrom524, useEx);
+                    const isPlannedFuture = !isCardOpenedBy(card, evalDate);
+                    const in524 = isCardIn524(card, evalDate, profile.excludeAuFrom524, useEx);
                     const { exDrop, safeDrop } = get524DropDates(card.openedDate);
                     const dropStr = formatYmd(useEx ? exDrop : safeDrop).slice(0, 7);
                     const isEditing = editingId === card.id;
@@ -2113,6 +2316,20 @@ export const App: React.FC = () => {
                               >
                                 {displayCardName}
                               </span>
+                              {isPlannedFuture && (
+                                <button
+                                  type="button"
+                                  onClick={() => setSimDateYmd(card.openedDate)}
+                                  title={
+                                    en
+                                      ? `Click to simulate on ${card.openedDate}`
+                                      : `点击按 ${card.openedDate} 模拟`
+                                  }
+                                  className="shrink-0 px-1.5 py-0.5 rounded border border-amber-200/90 bg-amber-50 text-[10px] font-medium text-amber-800 hover:bg-amber-100/80 transition-colors"
+                                >
+                                  {en ? 'Planned' : '计划待开'}
+                                </button>
+                              )}
                               {card.closed && (
                                 <span className="shrink-0 px-1.5 py-0.5 rounded bg-zinc-100 text-[10px] text-zinc-500">
                                   {en ? 'Closed' : '已关'}
@@ -2146,12 +2363,20 @@ export const App: React.FC = () => {
                                     {en ? '· AU' : '· 副卡'}
                                   </span>
                                 )}
-                                {in524 && (
-                                  <span className="text-zinc-600 font-medium">
+                                {isPlannedFuture ? (
+                                  <span className="text-amber-700">
                                     {en
-                                      ? `· In 5/24 (drops ${dropStr})`
-                                      : `· 占 5/24 (${dropStr} 出)`}
+                                      ? `· Active when Sim Date ≥ ${card.openedDate}`
+                                      : `· 模拟日调至 ${card.openedDate} 后计入`}
                                   </span>
+                                ) : (
+                                  in524 && (
+                                    <span className="text-zinc-600 font-medium">
+                                      {en
+                                        ? `· In 5/24 (drops ${dropStr})`
+                                        : `· 占 5/24 (${dropStr} 出)`}
+                                    </span>
+                                  )
                                 )}
                                 {card.unidentified && !card.catalogId && (() => {
                                   const issuerCandidates =
@@ -2172,7 +2397,7 @@ export const App: React.FC = () => {
                                         ];
 
                                   return (
-                                    <span className="relative inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-amber-200/90 bg-amber-50 text-amber-800 text-[10px] font-medium hover:bg-amber-100/80 transition-colors">
+                                    <span className="relative overflow-hidden inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-amber-200/90 bg-amber-50 text-amber-800 text-[10px] font-medium hover:bg-amber-100/80 transition-colors">
                                       <span>{en ? 'Pick Card' : '选具体卡种'}</span>
                                       <ChevronDown className="w-2.5 h-2.5 shrink-0" />
                                       <select
@@ -2185,7 +2410,7 @@ export const App: React.FC = () => {
                                             handleUpgradeCardProduct(card.id, e.target.value);
                                           }
                                         }}
-                                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                                        className="absolute inset-0 w-full h-full min-w-0 max-w-full opacity-0 cursor-pointer"
                                       >
                                         <option value="">
                                           {en
@@ -2266,7 +2491,7 @@ export const App: React.FC = () => {
                               onChange={(e) => setEditDate(e.target.value)}
                               className="h-8 sm:h-7 rounded border border-zinc-200/80 px-1.5 text-xs tabular-nums"
                             />
-                            <div className="relative h-8 sm:h-7 rounded border border-zinc-200/80 bg-white px-2 text-xs inline-flex items-center gap-1">
+                            <div className="relative overflow-hidden h-8 sm:h-7 rounded border border-zinc-200/80 bg-white px-2 text-xs inline-flex items-center gap-1">
                               <span>
                                 {editKind === 'business'
                                   ? en
@@ -2284,7 +2509,7 @@ export const App: React.FC = () => {
                               <select
                                 value={editKind}
                                 onChange={(e) => setEditKind(e.target.value as CardKind)}
-                                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                                className="absolute inset-0 w-full h-full min-w-0 max-w-full opacity-0 cursor-pointer"
                               >
                                 <option value="personal">{en ? 'Personal' : '个人'}</option>
                                 <option value="business">{en ? 'Biz' : '商卡'}</option>
@@ -2350,30 +2575,170 @@ export const App: React.FC = () => {
             </section>
           </div>
 
-          {/* RIGHT COLUMN: 2 Clean Diagnostic Cards */}
-          <div
+          {/* GRID ITEM 2 (TOP RIGHT): All-Issuer Velocity Rules + Target Card Pre-flight */}
+          <section
             className={`${
-              mobileTab === 'rules' || mobileTab === 'fees' ? 'flex' : 'hidden'
-            } lg:flex lg:col-span-7 flex-col gap-4 sm:gap-5`}
+              mobileTab === 'rules' ? 'block' : 'hidden'
+            } lg:flex lg:flex-col lg:justify-between lg:col-span-7 ${CARD_SURFACE}`}
           >
-            {/* CARD 1: All-Issuer Velocity Rules + Optional Target Card Pre-flight */}
-            <section
-              className={`${mobileTab === 'rules' ? 'block' : 'hidden'} lg:block ${CARD_SURFACE}`}
-            >
+            <div>
               <div className="flex items-center justify-between gap-2 mb-3">
-                <h2 className="text-sm font-semibold text-zinc-950">
-                  {en ? 'Issuer Velocity & Slot Rules' : '各行申卡红线'}
+                <h2 className="text-sm font-semibold text-zinc-950 truncate min-w-0">
+                  {en ? (
+                    <>
+                      <span className="sm:hidden">Velocity &amp; Slot Rules</span>
+                      <span className="hidden sm:inline">Issuer Velocity &amp; Slot Rules</span>
+                    </>
+                  ) : (
+                    '各行申卡红线'
+                  )}
                 </h2>
-                {profile.cards.length === 0 && (
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {profile.cards.length === 0 && !isTimeTravel && (
+                    <button
+                      type="button"
+                      onClick={() => setMobileTab('wallet')}
+                      className="lg:hidden text-xs font-medium text-zinc-600 underline mr-0.5"
+                    >
+                      {en ? '+ Add' : '+ 加卡'}
+                    </button>
+                  )}
+
+                  {/* Time-Travel Simulation Date Trigger */}
                   <button
                     type="button"
-                    onClick={() => setMobileTab('wallet')}
-                    className="lg:hidden text-xs font-medium text-zinc-600 underline"
+                    onClick={() => setSimBarOpen((v) => !v)}
+                    className={`h-7 px-2 sm:px-2.5 rounded-lg border text-xs font-medium tabular-nums inline-flex items-center gap-1 transition-colors ${
+                      isTimeTravel
+                        ? 'border-zinc-900 bg-zinc-900 text-white'
+                        : simBarOpen
+                        ? 'border-zinc-300 bg-zinc-100 text-zinc-800'
+                        : 'border-zinc-200/80 bg-zinc-50/70 hover:bg-zinc-100 text-zinc-600'
+                    }`}
+                    title={
+                      en
+                        ? 'Simulate eligibility on a future application date'
+                        : '切换模拟基准日期，推演未来某天申卡时的 5/24 与各行冷却'
+                    }
                   >
-                    {en ? '+ Add Cards' : '+ 先去加卡'}
+                    <Calendar className="w-3 h-3 shrink-0" />
+                    {isTimeTravel ? (
+                      <span>
+                        <span className="hidden sm:inline">{en ? 'Sim: ' : '模拟日：'}</span>
+                        {simDateYmd}
+                      </span>
+                    ) : (
+                      <span>
+                        <span className="sm:hidden">{en ? 'Today' : '模拟：今天'}</span>
+                        <span className="hidden sm:inline">
+                          {en ? 'Sim Date: Today' : '模拟日：今天'}
+                        </span>
+                      </span>
+                    )}
+                    <ChevronDown className="w-3 h-3 opacity-70 shrink-0" />
                   </button>
-                )}
+                  {isTimeTravel && (
+                    <button
+                      type="button"
+                      onClick={() => setSimDateYmd(todayYmd)}
+                      aria-label={en ? 'Reset to Today' : '重置回今天'}
+                      title={en ? 'Reset to Today' : '重置回今天'}
+                      className="h-7 px-1.5 sm:px-2 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs text-zinc-500 hover:text-zinc-900 inline-flex items-center justify-center transition-colors"
+                    >
+                      <X className="sm:hidden w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">{en ? 'Reset' : '回今天'}</span>
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {/* Expandable Future-Date Time-Travel Bar */}
+              {(simBarOpen || isTimeTravel) && (() => {
+                const shiftMonthsFromToday = (months: number) =>
+                  formatYmd(new Date(today.getFullYear(), today.getMonth() + months, today.getDate()));
+                const realUnlock524 = useEx
+                  ? realTodayEvaluation.exUnlockDate
+                  : realTodayEvaluation.safeUnlockDate;
+                const latestCardOpen =
+                  sortedCards.length > 0 && sortedCards[0].openedDate > todayYmd
+                    ? sortedCards[0].openedDate
+                    : null;
+
+                const presets: { label: string; ymd: string }[] = [
+                  { label: en ? 'Today' : '今天', ymd: todayYmd },
+                  { label: en ? '+1m' : '+1月', ymd: shiftMonthsFromToday(1) },
+                  { label: en ? '+3m' : '+3月', ymd: shiftMonthsFromToday(3) },
+                  { label: en ? '+6m' : '+6月', ymd: shiftMonthsFromToday(6) },
+                  { label: en ? '+1y' : '+1年', ymd: shiftMonthsFromToday(12) },
+                ];
+                if (realUnlock524 && realUnlock524 > todayYmd) {
+                  presets.push({
+                    label: en ? `5/24 Drop (${realUnlock524})` : `出 5/24 (${realUnlock524})`,
+                    ymd: realUnlock524,
+                  });
+                }
+                if (latestCardOpen) {
+                  presets.push({
+                    label: en ? `Planned (${latestCardOpen})` : `计划卡日 (${latestCardOpen})`,
+                    ymd: latestCardOpen,
+                  });
+                }
+
+                return (
+                  <div className="mb-3 rounded-lg border border-zinc-200/80 bg-zinc-50/75 px-2.5 py-2 flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
+                    <span className="text-zinc-500 shrink-0">
+                      {en ? 'Target Date:' : '推演日期：'}
+                    </span>
+                    <input
+                      type="date"
+                      aria-label={en ? 'Simulation target date' : '模拟申卡基准日期'}
+                      value={simDateYmd}
+                      onChange={(e) => {
+                        if (e.target.value) setSimDateYmd(e.target.value);
+                      }}
+                      className="h-8 sm:h-7 rounded-md border border-zinc-200/90 bg-white px-1.5 text-xs text-zinc-800 focus:outline-none focus:border-zinc-400"
+                    />
+                    <div className="flex items-center gap-1 flex-wrap">
+                      {presets.map((p) => (
+                        <button
+                          key={`${p.label}-${p.ymd}`}
+                          type="button"
+                          onClick={() => setSimDateYmd(p.ymd)}
+                          className={`h-7 sm:h-6 px-2 rounded-md text-[11px] font-medium transition-colors ${
+                            simDateYmd === p.ymd
+                              ? 'bg-zinc-900 text-white'
+                              : 'bg-white border border-zinc-200/80 text-zinc-600 hover:bg-zinc-100'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                );
+              })()}
+
+              {/* Automatic Planned Future-Cards Hint Banner (Appears whenever wallet contains cards opened AFTER current simDateYmd) */}
+              {evaluation.futureCardsCount > 0 && evaluation.latestFutureOpenDate && (
+                <div className="mb-3 rounded-lg border border-amber-200/90 bg-amber-50/70 px-2.5 py-1.5 flex items-center justify-between gap-2 text-xs text-amber-900 tabular-nums">
+                  <span className="min-w-0 leading-relaxed">
+                    {en
+                      ? `${evaluation.futureCardsCount} planned card${
+                          evaluation.futureCardsCount === 1 ? '' : 's'
+                        } dated after ${simDateYmd} (not counted in current 5/24 & slots yet)`
+                      : `卡包内含 ${evaluation.futureCardsCount} 张未来计划卡（晚于基准日 ${simDateYmd}，暂未计入当前 5/24 与卡槽）`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setSimDateYmd(evaluation.latestFutureOpenDate!)}
+                    className="shrink-0 font-semibold text-amber-800 underline underline-offset-2 hover:text-amber-950"
+                  >
+                    {en
+                      ? `Sim at ${evaluation.latestFutureOpenDate} →`
+                      : `按 ${evaluation.latestFutureOpenDate} 模拟 →`}
+                  </button>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5">
                 {evaluation.rules.map((rule) => {
@@ -2486,7 +2851,8 @@ export const App: React.FC = () => {
               )}
 
               {/* Compact Single-Line Target Card Pre-flight Selector (Scoped to Selected Issuer) */}
-              <div className="mt-3 pt-3 border-t border-zinc-100">
+            </div>
+            <div className="mt-3 pt-3 border-t border-zinc-100">
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-zinc-500 shrink-0">
                     {issuerFilterMode === 'single'
@@ -2497,7 +2863,7 @@ export const App: React.FC = () => {
                       ? 'Check Others:'
                       : '模拟申其他行：'}
                   </span>
-                  <div className="relative flex-1 min-w-0 h-9 sm:h-8 rounded-lg border border-zinc-200/80 bg-zinc-50/60 px-2.5 text-xs text-zinc-700 tabular-nums inline-flex items-center justify-between gap-1.5 focus-within:border-zinc-400 transition-colors">
+                  <div className="relative overflow-hidden flex-1 min-w-0 h-9 sm:h-8 rounded-lg border border-zinc-200/80 bg-zinc-50/60 px-2.5 text-xs text-zinc-700 tabular-nums inline-flex items-center justify-between gap-1.5 focus-within:border-zinc-400 transition-colors">
                     <span
                       className={`truncate ${targetCheck ? 'text-zinc-900 font-medium' : 'text-zinc-500'}`}
                     >
@@ -2516,7 +2882,7 @@ export const App: React.FC = () => {
                       aria-label={en ? 'Simulate new card eligibility' : '模拟申新卡排雷'}
                       value={targetCardId}
                       onChange={(e) => handleTargetCardChange(e.target.value)}
-                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                      className="absolute inset-0 w-full h-full min-w-0 max-w-full opacity-0 cursor-pointer"
                     >
                       <option value="">
                         {issuerFilterMode === 'single'
@@ -2595,13 +2961,15 @@ export const App: React.FC = () => {
                     {en ? 'Recon & Freeze →' : '锁局与 Recon →'}
                   </button>
                 </div>
-              </div>
-            </section>
+            </div>
+          </section>
 
-            {/* CARD 2: State Credit Bureau & Freeze Reference */}
-            <section
-              className={`${mobileTab === 'fees' ? 'block' : 'hidden'} lg:block ${CARD_SURFACE}`}
-            >
+          {/* GRID ITEM 3 (FULL-WIDTH WHEN <=5 CARDS, BOTTOM-RIGHT WHEN >=6 CARDS): State Credit Bureau & Freeze Reference */}
+          <section
+            className={`${mobileTab === 'fees' ? 'block' : 'hidden'} lg:block ${
+              isTallTwoRowWallet ? 'lg:col-span-7' : 'lg:col-span-12'
+            } ${CARD_SURFACE}`}
+          >
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
                 <h2 className="text-sm font-semibold text-zinc-950 shrink-0">
                   {en
@@ -2657,8 +3025,7 @@ export const App: React.FC = () => {
               <p className="mt-1.5 pt-1.5 border-t border-zinc-100 text-xs text-zinc-500 leading-relaxed tabular-nums">
                 {renderWithPhoneLinks(bureauAdvice.recon)}
               </p>
-            </section>
-          </div>
+          </section>
         </div>
 
         {/* FULL-WIDTH BOTTOM BAR: Annual Fee & Downgrade Anti-Clawback Timeline */}
