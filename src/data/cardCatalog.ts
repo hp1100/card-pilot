@@ -14,18 +14,20 @@ export const ISSUER_LABELS: Record<IssuerId, string> = {
   Other: '其他银行',
 };
 
+const NEUTRAL_ISSUER_BADGE = 'bg-zinc-100 text-zinc-700 border-zinc-200/80';
+
 export const ISSUER_BADGE_COLORS: Record<IssuerId, string> = {
-  Chase: 'bg-blue-50 text-blue-700 border-blue-200',
-  Amex: 'bg-sky-50 text-sky-700 border-sky-200',
-  Citi: 'bg-indigo-50 text-indigo-700 border-indigo-200',
-  BoA: 'bg-red-50 text-red-700 border-red-200',
-  CapitalOne: 'bg-slate-100 text-slate-700 border-slate-200',
-  USBank: 'bg-rose-50 text-rose-700 border-rose-200',
-  WellsFargo: 'bg-amber-50 text-amber-800 border-amber-200',
-  Barclays: 'bg-cyan-50 text-cyan-700 border-cyan-200',
-  Discover: 'bg-orange-50 text-orange-700 border-orange-200',
-  Bilt: 'bg-neutral-100 text-neutral-800 border-neutral-300',
-  Other: 'bg-gray-100 text-gray-600 border-gray-200',
+  Chase: NEUTRAL_ISSUER_BADGE,
+  Amex: NEUTRAL_ISSUER_BADGE,
+  Citi: NEUTRAL_ISSUER_BADGE,
+  BoA: NEUTRAL_ISSUER_BADGE,
+  CapitalOne: NEUTRAL_ISSUER_BADGE,
+  USBank: NEUTRAL_ISSUER_BADGE,
+  WellsFargo: NEUTRAL_ISSUER_BADGE,
+  Barclays: NEUTRAL_ISSUER_BADGE,
+  Discover: NEUTRAL_ISSUER_BADGE,
+  Bilt: NEUTRAL_ISSUER_BADGE,
+  Other: 'bg-zinc-100 text-zinc-600 border-zinc-200/80',
 };
 
 /**

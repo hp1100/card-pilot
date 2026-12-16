@@ -60,6 +60,93 @@ const BUREAU_ISSUERS: { id: IssuerId; label: string }[] = [
 
 const BIG_FIVE_ISSUERS = new Set<IssuerId>(['Chase', 'Amex', 'Citi', 'BoA', 'CapitalOne']);
 
+const CARD_SURFACE =
+  'bg-white border border-zinc-200/80 rounded-xl p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]';
+
+/**
+ * Pure inline geometric SVG micro-emblems (16x16, zero external requests, Retina-sharp)
+ * Used exclusively on the 6-issuer velocity grid for quick visual anchoring.
+ */
+const IssuerMark: React.FC<{ issuer: IssuerId }> = ({ issuer }) => {
+  switch (issuer) {
+    case 'Chase':
+      return (
+        <svg viewBox="0 0 16 16" className="w-4 h-4 shrink-0" aria-hidden="true">
+          <rect width="16" height="16" rx="4" fill="#104A8E" />
+          <polygon
+            points="5.4,3.1 10.6,3.1 12.9,5.4 12.9,10.6 10.6,12.9 5.4,12.9 3.1,10.6 3.1,5.4"
+            fill="none"
+            stroke="#FFFFFF"
+            strokeWidth="1.45"
+          />
+          <rect x="6.4" y="6.4" width="3.2" height="3.2" fill="#104A8E" />
+        </svg>
+      );
+    case 'Amex':
+      return (
+        <svg viewBox="0 0 16 16" className="w-4 h-4 shrink-0" aria-hidden="true">
+          <rect width="16" height="16" rx="4" fill="#1B6CA8" />
+          <path
+            d="M3.2 10.5L5.2 5.5H6.6L8.5 10.5H7.2L6.8 9.4H5L4.6 10.5H3.2ZM5.3 8.3H6.5L5.9 6.7L5.3 8.3ZM8.9 10.5L10.5 8L8.9 5.5H10.4L11.3 7L12.2 5.5H13.6L12 8L13.7 10.5H12.2L11.3 8.9L10.3 10.5H8.9Z"
+            fill="#FFFFFF"
+          />
+        </svg>
+      );
+    case 'Citi':
+      return (
+        <svg viewBox="0 0 16 16" className="w-4 h-4 shrink-0" aria-hidden="true">
+          <rect width="16" height="16" rx="4" fill="#163A66" />
+          <path
+            d="M4.6 6.2C5.9 4.5 10.1 4.5 11.4 6.2"
+            fill="none"
+            stroke="#E03131"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+          />
+          <circle cx="5.2" cy="9.6" r="1.55" fill="none" stroke="#FFFFFF" strokeWidth="1.25" />
+          <rect x="7.8" y="8" width="1.25" height="3.2" rx="0.5" fill="#FFFFFF" />
+          <rect x="10.1" y="7.2" width="1.25" height="4" rx="0.5" fill="#FFFFFF" />
+        </svg>
+      );
+    case 'BoA':
+      return (
+        <svg viewBox="0 0 16 16" className="w-4 h-4 shrink-0" aria-hidden="true">
+          <rect width="16" height="16" rx="4" fill="#F4F4F5" stroke="#E4E4E7" strokeWidth="1" />
+          <path d="M3.2 6.3L7.5 4.3L12.8 6.1L8.5 8.1Z" fill="#012169" />
+          <path d="M3.2 9.5L7.5 7.5L12.8 9.3L8.5 11.3Z" fill="#C41230" />
+        </svg>
+      );
+    case 'CapitalOne':
+      return (
+        <svg viewBox="0 0 16 16" className="w-4 h-4 shrink-0" aria-hidden="true">
+          <rect width="16" height="16" rx="4" fill="#0D3863" />
+          <path
+            d="M3.5 10.8C7.6 10.2 11.8 8.3 12.3 5.8C12.6 4.4 9.7 4.2 6.4 5.3"
+            fill="none"
+            stroke="#D03027"
+            strokeWidth="1.65"
+            strokeLinecap="round"
+          />
+          <circle cx="5.4" cy="9.1" r="1.4" fill="#FFFFFF" />
+        </svg>
+      );
+    default:
+      return (
+        <svg viewBox="0 0 16 16" className="w-4 h-4 shrink-0" aria-hidden="true">
+          <rect width="16" height="16" rx="4" fill="#1E3557" />
+          <path
+            d="M4.2 4.3H11.8V8.5C11.8 10.7 9.9 12.1 8 12.7C6.1 12.1 4.2 10.7 4.2 8.5V4.3Z"
+            fill="none"
+            stroke="#FFFFFF"
+            strokeWidth="1.35"
+            strokeLinejoin="round"
+          />
+          <path d="M4.7 6.3H11.3" stroke="#D63333" strokeWidth="1.35" />
+        </svg>
+      );
+  }
+};
+
 function createEmptyProfile(): ProfileData {
   return {
     state: 'CA',
@@ -153,17 +240,17 @@ function buildSampleCards(today = new Date()): UserCard[] {
 const STATUS_STYLES: Record<RuleStatus, { dot: string; badge: string; text: string }> = {
   ok: {
     dot: 'bg-emerald-500',
-    badge: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    badge: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
     text: '可申',
   },
   warn: {
     dot: 'bg-amber-500',
-    badge: 'bg-amber-50 text-amber-700 border-amber-200',
+    badge: 'bg-amber-50 text-amber-700 border-amber-200/80',
     text: '留意',
   },
   blocked: {
     dot: 'bg-rose-500',
-    badge: 'bg-rose-50 text-rose-700 border-rose-200',
+    badge: 'bg-rose-50 text-rose-700 border-rose-200/80',
     text: '受限',
   },
 };
@@ -292,7 +379,8 @@ export const App: React.FC = () => {
         : findCatalogCardByText(cleanName);
 
     const issuer: IssuerId = matched ? matched.issuer : inferIssuerFromName(cleanName);
-    const resolvedKind: CardKind = pickedCatalog ? kind : matched && kind === 'personal' ? matched.kind : kind;
+    const resolvedKind: CardKind =
+      pickedCatalog ? kind : matched && kind === 'personal' ? matched.kind : kind;
     const resolvedFee =
       pickedCatalog || annualFee !== '0'
         ? Math.max(0, Number(annualFee) || 0)
@@ -471,6 +559,9 @@ export const App: React.FC = () => {
     }
   }, [sortedCards, walletFilter, today, profile.excludeAuFrom524, useEx]);
 
+  // Smart height adaptation: hug content naturally when <=6 visible cards, stretch flush with Right Column when >=7 cards
+  const shouldStretchWallet = sortedCards.length > 0 && filteredCards.length >= 7;
+
   const urgentFeeItems = useMemo(
     () => feeTimeline.filter((item) => item.daysFromToday <= 30),
     [feeTimeline]
@@ -615,32 +706,32 @@ export const App: React.FC = () => {
     !pickedCatalog && query.trim() ? inferIssuerFromName(query.trim()) : pickedCatalog?.issuer;
 
   return (
-    <div className="min-h-screen text-slate-900">
+    <div className="min-h-screen bg-[#FAFAFA] text-zinc-900">
       {/* Top Bar */}
-      <header className="bg-white border-b border-slate-200">
+      <header className="bg-white/95 backdrop-blur-xs border-b border-zinc-200/80">
         <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span className="font-semibold tracking-tight text-base text-slate-900">
+          <div className="flex items-center gap-3 min-w-0">
+            <span className="font-semibold tracking-tight text-base text-zinc-950">
               Card Pilot
             </span>
-            <span className="hidden sm:inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs text-slate-500 bg-slate-100">
-              <Lock className="w-3 h-3 text-emerald-600" />
+            <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-zinc-400">
+              <Lock className="w-3 h-3 stroke-[1.75] text-zinc-400" />
               纯本地存储 · 申卡排雷与降级日历
             </span>
           </div>
 
           <div className="flex items-center gap-2">
             {/* P1 / P2 Switch */}
-            <div className="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs font-medium">
+            <div className="inline-flex rounded-lg bg-zinc-100 p-0.5 text-xs font-medium">
               {(['P1', 'P2'] as const).map((p) => (
                 <button
                   key={p}
                   type="button"
                   onClick={() => setStore((prev) => ({ ...prev, activePlayer: p }))}
-                  className={`px-2.5 py-1 rounded-md transition ${
+                  className={`px-2.5 py-1 rounded-md transition-all ${
                     store.activePlayer === p
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-500 hover:text-slate-800'
+                      ? 'bg-white text-zinc-950 shadow-xs'
+                      : 'text-zinc-500 hover:text-zinc-800'
                   }`}
                 >
                   {p}
@@ -653,7 +744,7 @@ export const App: React.FC = () => {
               aria-label="所在州"
               value={profile.state}
               onChange={(e) => updateProfile({ state: e.target.value })}
-              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-medium text-slate-700 focus:outline-none focus:border-slate-400 max-w-[130px] sm:max-w-[175px]"
+              className="h-8 rounded-lg border border-zinc-200/80 bg-white px-2 text-xs font-medium text-zinc-700 shadow-[0_1px_2px_rgba(0,0,0,0.02)] focus:outline-none focus:border-zinc-400 max-w-[130px] sm:max-w-[175px]"
             >
               {US_STATES.map((s) => (
                 <option key={s.code} value={s.code}>
@@ -666,9 +757,9 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => setPasteOpen((v) => !v)}
-              className="h-8 px-2.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
+              className="h-8 px-2.5 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-700 shadow-[0_1px_2px_rgba(0,0,0,0.02)] inline-flex items-center gap-1 transition-colors"
             >
-              <ClipboardPaste className="w-3.5 h-3.5 text-slate-500" />
+              <ClipboardPaste className="w-3.5 h-3.5 text-zinc-500" />
               <span className="hidden sm:inline">批量粘贴</span>
             </button>
 
@@ -676,7 +767,7 @@ export const App: React.FC = () => {
               type="button"
               onClick={handleExportJson}
               title="导出 JSON 备份"
-              className="h-8 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs text-slate-600 inline-flex items-center"
+              className="h-8 px-2 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs text-zinc-600 shadow-[0_1px_2px_rgba(0,0,0,0.02)] inline-flex items-center transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
             </button>
@@ -685,7 +776,7 @@ export const App: React.FC = () => {
               type="button"
               onClick={() => fileInputRef.current?.click()}
               title="恢复 JSON 备份"
-              className="h-8 px-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs text-slate-600 inline-flex items-center"
+              className="h-8 px-2 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs text-zinc-600 shadow-[0_1px_2px_rgba(0,0,0,0.02)] inline-flex items-center transition-colors"
             >
               <Upload className="w-3.5 h-3.5" />
             </button>
@@ -704,15 +795,15 @@ export const App: React.FC = () => {
       <main className="max-w-6xl mx-auto px-4 py-6">
         {/* Optional Slide-down Bulk Paste Box */}
         {pasteOpen && (
-          <div className="mb-5 bg-white border border-slate-200 rounded-xl p-4">
+          <div className={`mb-5 ${CARD_SURFACE}`}>
             <div className="flex items-center justify-between mb-2">
-              <span className="text-xs font-medium text-slate-700">
+              <span className="text-xs font-medium text-zinc-700">
                 粘贴表格或信报记录（每行含「卡名 + 开卡日期」，支持中英文日期、Credit Karma 格式及已关/副卡标记）
               </span>
               <button
                 type="button"
                 onClick={() => setPasteOpen(false)}
-                className="text-xs text-slate-400 hover:text-slate-600"
+                className="text-xs text-zinc-400 hover:text-zinc-600"
               >
                 收起
               </button>
@@ -722,16 +813,16 @@ export const App: React.FC = () => {
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
               placeholder={`示例：\nCSR\t2025-04-12\nAmex Business Platinum, Opened Oct 20, 2025\n蓝宝石 2025年8月15日`}
-              className="w-full rounded-lg border border-slate-200 p-2.5 text-xs font-mono focus:outline-none focus:border-slate-400"
+              className="w-full rounded-lg border border-zinc-200/80 p-2.5 text-xs font-mono tabular-nums focus:outline-none focus:border-zinc-400"
             />
             <div className="mt-2 flex items-center justify-between">
-              <span className="text-xs text-slate-400">
+              <span className="text-xs text-zinc-400 tabular-nums">
                 支持 YYYY-MM-DD / MM/DD/YYYY / Apr 12, 2025 / 2025年4月 及副卡 (AU)、已关 (closed)
               </span>
               <button
                 type="button"
                 onClick={handleBulkImport}
-                className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800"
+                className="px-3 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-colors"
               >
                 识别并导入
               </button>
@@ -739,13 +830,13 @@ export const App: React.FC = () => {
           </div>
         )}
 
-        {/* Optional Full-Width Dismissible Urgent Fee Banner (Keeps Left & Right Columns 100% Aligned) */}
+        {/* Optional Full-Width Dismissible Urgent Fee Banner */}
         {showUrgentFeeBanner && (
-          <div className="mb-5 flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl border border-amber-200 bg-amber-50/80 text-xs text-amber-900">
+          <div className="mb-5 flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl border border-amber-200/90 bg-amber-50/75 text-xs text-amber-900 shadow-[0_1px_2px_rgba(0,0,0,0.02)]">
             <button
               type="button"
               onClick={handleJumpToFees}
-              className="flex-1 min-w-0 text-left flex items-center justify-between gap-3 hover:opacity-85 transition"
+              className="flex-1 min-w-0 text-left flex items-center justify-between gap-3 hover:opacity-85 transition-opacity"
             >
               <span className="flex items-center gap-2 min-w-0 truncate tabular-nums">
                 <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
@@ -773,427 +864,454 @@ export const App: React.FC = () => {
               onClick={handleDismissFeeBanner}
               aria-label="关闭年费提醒"
               title="今日关闭此提醒"
-              className="shrink-0 p-1 rounded-md text-amber-700/60 hover:text-amber-900 hover:bg-amber-100/70 transition"
+              className="shrink-0 p-1 rounded-md text-amber-700/60 hover:text-amber-900 hover:bg-amber-100/70 transition-colors"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:min-h-[540px]">
-          {/* LEFT COLUMN: Card Wallet (Matches Right Column Top & Bottom Edges Flush on Desktop) */}
-          <div className="lg:col-span-5 lg:relative">
-            <section className="bg-white border border-slate-200 rounded-xl p-4 flex flex-col lg:absolute lg:inset-0">
+        <div
+          className={`grid grid-cols-1 lg:grid-cols-12 gap-5 ${
+            shouldStretchWallet ? 'lg:min-h-[540px]' : 'items-start'
+          }`}
+        >
+          {/* LEFT COLUMN: Card Wallet */}
+          <div
+            className={`lg:col-span-5 ${
+              shouldStretchWallet ? 'lg:relative' : 'self-start lg:sticky lg:top-6'
+            }`}
+          >
+            <section
+              className={`${CARD_SURFACE} flex flex-col ${
+                shouldStretchWallet ? 'lg:absolute lg:inset-0' : ''
+              }`}
+            >
               <div className="shrink-0 flex items-center justify-between mb-2.5">
-              <h2 className="text-sm font-semibold text-slate-900">
-                {store.activePlayer} 卡包
-                <span className="ml-1.5 text-xs font-normal text-slate-400 tabular-nums">
-                  ({profile.cards.length})
-                </span>
-              </h2>
-              <div className="flex items-center gap-1.5">
-                {profile.cards.length >= 3 && (
-                  <button
-                    type="button"
-                    onClick={() => setAddFormManualOpen((v) => !v)}
-                    className={`h-7 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 transition ${
-                      addFormManualOpen
-                        ? 'border-slate-300 bg-slate-100 text-slate-700'
-                        : 'border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
-                    }`}
-                  >
-                    {addFormManualOpen ? (
-                      <>
-                        <X className="w-3 h-3" />
-                        收起
-                      </>
-                    ) : (
-                      <>
-                        <Plus className="w-3.5 h-3.5" />
-                        添加
-                      </>
-                    )}
-                  </button>
-                )}
-                {profile.cards.length > 0 && (
-                  <div ref={walletMenuRef} className="relative">
+                <h2 className="text-sm font-semibold text-zinc-950">
+                  {store.activePlayer} 卡包
+                  <span className="ml-1.5 text-xs font-normal text-zinc-400 tabular-nums">
+                    ({profile.cards.length})
+                  </span>
+                </h2>
+                <div className="flex items-center gap-1.5">
+                  {profile.cards.length >= 3 && (
                     <button
                       type="button"
-                      onClick={() => setWalletMenuOpen((v) => !v)}
-                      aria-label="卡包更多操作"
-                      title="更多操作"
-                      className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition"
+                      onClick={() => setAddFormManualOpen((v) => !v)}
+                      className={`h-7 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 transition-colors ${
+                        addFormManualOpen
+                          ? 'border-zinc-300 bg-zinc-100 text-zinc-800'
+                          : 'border-zinc-200/80 bg-white hover:bg-zinc-50 text-zinc-700'
+                      }`}
                     >
-                      <MoreHorizontal className="w-4 h-4" />
+                      {addFormManualOpen ? (
+                        <>
+                          <X className="w-3 h-3" />
+                          收起
+                        </>
+                      ) : (
+                        <>
+                          <Plus className="w-3.5 h-3.5" />
+                          添加
+                        </>
+                      )}
                     </button>
-                    {walletMenuOpen && (
-                      <div className="absolute right-0 z-20 mt-1 w-36 rounded-lg border border-slate-200 bg-white shadow-md py-1 text-xs">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setWalletMenuOpen(false);
-                            if (confirm(`确定清空 ${store.activePlayer} 当前所有卡片吗？`)) {
-                              updateProfile({ cards: [] });
-                              setWalletFilter('all');
-                            }
-                          }}
-                          className="w-full px-3 py-1.5 text-left text-rose-600 hover:bg-rose-50"
-                        >
-                          清空当前卡包
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            </div>
-
-            {/* Inline Quick-Add Form (Auto-open for new/empty wallets, toggleable when >= 3 cards) */}
-            {isAddFormOpen && (
-              <form
-                onSubmit={handleAddCard}
-                className="shrink-0 space-y-2 pb-3 mb-2.5 border-b border-slate-100"
-              >
-                <div ref={searchBoxRef} className="relative">
-                  <input
-                    type="text"
-                    value={query}
-                    onFocus={() => setDropdownOpen(true)}
-                    onChange={(e) => {
-                      setQuery(e.target.value);
-                      setPickedCatalog(null);
-                      setDropdownOpen(true);
-                    }}
-                    placeholder="搜简称或输入卡名（如 CSR / 水钻 / 大聪明 / 商白 / CIC）"
-                    className="w-full h-8 rounded-lg border border-slate-200 px-2.5 text-xs focus:outline-none focus:border-slate-400"
-                  />
-                  {dropdownOpen && suggestions.length > 0 && (
-                    <div className="absolute z-20 mt-1 w-full bg-white border border-slate-200 rounded-lg shadow-md max-h-60 overflow-y-auto py-1">
-                      {suggestions.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => handleSelectCatalog(item)}
-                          className="w-full px-3 py-1.5 text-left hover:bg-slate-50 flex items-center justify-between gap-2 text-xs"
-                        >
-                          <span className="truncate font-medium text-slate-800">{item.name}</span>
-                          <span className="shrink-0 text-[11px] text-slate-400 tabular-nums">
-                            {item.kind === 'business' ? '商卡' : '个人'} · ${item.annualFee}
-                          </span>
-                        </button>
-                      ))}
+                  )}
+                  {profile.cards.length > 0 && (
+                    <div ref={walletMenuRef} className="relative">
+                      <button
+                        type="button"
+                        onClick={() => setWalletMenuOpen((v) => !v)}
+                        aria-label="卡包更多操作"
+                        title="更多操作"
+                        className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
+                      >
+                        <MoreHorizontal className="w-4 h-4" />
+                      </button>
+                      {walletMenuOpen && (
+                        <div className="absolute right-0 z-20 mt-1 w-36 rounded-lg border border-zinc-200/80 bg-white shadow-md py-1 text-xs">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWalletMenuOpen(false);
+                              if (confirm(`确定清空 ${store.activePlayer} 当前所有卡片吗？`)) {
+                                updateProfile({ cards: [] });
+                                setWalletFilter('all');
+                              }
+                            }}
+                            className="w-full px-3 py-1.5 text-left text-rose-600 hover:bg-rose-50 transition-colors"
+                          >
+                            清空当前卡包
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
+              </div>
 
-                <div className="flex items-center gap-1.5">
-                  <input
-                    type="date"
-                    value={openedDate}
-                    onChange={(e) => setOpenedDate(e.target.value)}
-                    className="h-8 w-[124px] shrink-0 rounded-lg border border-slate-200 px-1.5 text-xs text-slate-700 tabular-nums focus:outline-none focus:border-slate-400"
-                  />
-
-                  <select
-                    value={kind}
-                    onChange={(e) => setKind(e.target.value as CardKind)}
-                    className="h-8 shrink-0 rounded-lg border border-slate-200 bg-white px-1.5 text-xs text-slate-700 focus:outline-none focus:border-slate-400"
-                  >
-                    <option value="personal">个人</option>
-                    <option value="business">商卡</option>
-                    <option value="au">副卡</option>
-                  </select>
-
-                  <div className="flex items-center h-8 shrink-0 rounded-lg border border-slate-200 px-1.5 text-xs text-slate-500 w-[72px]">
-                    <span className="mr-0.5">$</span>
+              {/* Inline Quick-Add Form (Auto-open for new/empty wallets, toggleable when >= 3 cards) */}
+              {isAddFormOpen && (
+                <form
+                  onSubmit={handleAddCard}
+                  className="shrink-0 space-y-2 pb-3 mb-2.5 border-b border-zinc-100"
+                >
+                  <div ref={searchBoxRef} className="relative">
                     <input
-                      type="number"
-                      min={0}
-                      value={annualFee}
-                      onChange={(e) => setAnnualFee(e.target.value)}
-                      placeholder="年费"
-                      title="年费 (美元)"
-                      className="w-full text-slate-800 tabular-nums focus:outline-none"
+                      type="text"
+                      value={query}
+                      onFocus={() => setDropdownOpen(true)}
+                      onChange={(e) => {
+                        setQuery(e.target.value);
+                        setPickedCatalog(null);
+                        setDropdownOpen(true);
+                      }}
+                      placeholder="搜简称或输入卡名（如 CSR / 水钻 / 大聪明 / 商白 / CIC）"
+                      className="w-full h-8 rounded-lg border border-zinc-200/80 px-2.5 text-xs focus:outline-none focus:border-zinc-400"
                     />
+                    {dropdownOpen && suggestions.length > 0 && (
+                      <div className="absolute z-20 mt-1 w-full bg-white border border-zinc-200/80 rounded-lg shadow-md max-h-60 overflow-y-auto py-1">
+                        {suggestions.map((item) => (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => handleSelectCatalog(item)}
+                            className="w-full px-3 py-1.5 text-left hover:bg-zinc-50 flex items-center justify-between gap-2 text-xs"
+                          >
+                            <span className="truncate font-medium text-zinc-800">{item.name}</span>
+                            <span className="shrink-0 text-[11px] text-zinc-400 tabular-nums">
+                              {item.kind === 'business' ? '商卡' : '个人'} · ${item.annualFee}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
-                  {inferredCustomIssuer === 'Amex' && !pickedCatalog && (
-                    <select
-                      value={amexSlot}
-                      onChange={(e) => setAmexSlot(e.target.value as AmexSlotType)}
-                      className="h-8 shrink-0 rounded-lg border border-slate-200 bg-white px-1.5 text-xs text-slate-700"
-                    >
-                      <option value="credit">信用卡</option>
-                      <option value="charge">Charge</option>
-                    </select>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="date"
+                      value={openedDate}
+                      onChange={(e) => setOpenedDate(e.target.value)}
+                      className="h-8 w-[124px] shrink-0 rounded-lg border border-zinc-200/80 px-1.5 text-xs text-zinc-700 tabular-nums focus:outline-none focus:border-zinc-400"
+                    />
 
+                    <select
+                      value={kind}
+                      onChange={(e) => setKind(e.target.value as CardKind)}
+                      className="h-8 shrink-0 rounded-lg border border-zinc-200/80 bg-white px-1.5 text-xs text-zinc-700 focus:outline-none focus:border-zinc-400"
+                    >
+                      <option value="personal">个人</option>
+                      <option value="business">商卡</option>
+                      <option value="au">副卡</option>
+                    </select>
+
+                    <div className="flex items-center h-8 shrink-0 rounded-lg border border-zinc-200/80 px-1.5 text-xs text-zinc-500 w-[72px]">
+                      <span className="mr-0.5">$</span>
+                      <input
+                        type="number"
+                        min={0}
+                        value={annualFee}
+                        onChange={(e) => setAnnualFee(e.target.value)}
+                        placeholder="年费"
+                        title="年费 (美元)"
+                        className="w-full text-zinc-800 tabular-nums focus:outline-none"
+                      />
+                    </div>
+
+                    {inferredCustomIssuer === 'Amex' && !pickedCatalog && (
+                      <select
+                        value={amexSlot}
+                        onChange={(e) => setAmexSlot(e.target.value as AmexSlotType)}
+                        className="h-8 shrink-0 rounded-lg border border-zinc-200/80 bg-white px-1.5 text-xs text-zinc-700"
+                      >
+                        <option value="credit">信用卡</option>
+                        <option value="charge">Charge</option>
+                      </select>
+                    )}
+
+                    <button
+                      type="submit"
+                      disabled={!query.trim()}
+                      className="ml-auto h-8 px-2.5 shrink-0 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 disabled:opacity-40 inline-flex items-center gap-1 transition-colors"
+                    >
+                      <Plus className="w-3.5 h-3.5" />
+                      添加
+                    </button>
+                  </div>
+                </form>
+              )}
+
+              {/* Filter Capsules (Only when >= 5 cards to stay ultra-clean) */}
+              {sortedCards.length >= 5 && (
+                <div className="shrink-0 pb-2 border-b border-zinc-100 flex items-center gap-1 flex-wrap">
+                  {(
+                    [
+                      { id: 'all' as const, label: '全部', count: walletCounts.all, show: true },
+                      {
+                        id: 'in524' as const,
+                        label: '占 5/24',
+                        count: walletCounts.in524,
+                        show: true,
+                      },
+                      {
+                        id: 'active' as const,
+                        label: '在用',
+                        count: walletCounts.active,
+                        show: true,
+                      },
+                      {
+                        id: 'business' as const,
+                        label: '商卡',
+                        count: walletCounts.business,
+                        show: walletCounts.business > 0 || walletFilter === 'business',
+                      },
+                      {
+                        id: 'closed' as const,
+                        label: '已关',
+                        count: walletCounts.closed,
+                        show: walletCounts.closed > 0 || walletFilter === 'closed',
+                      },
+                    ] as const
+                  )
+                    .filter((f) => f.show)
+                    .map((f) => {
+                      const active = walletFilter === f.id;
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setWalletFilter(f.id)}
+                          className={`px-2 py-0.5 rounded-md text-[11px] tabular-nums transition-colors ${
+                            active
+                              ? 'bg-zinc-900 text-white font-medium'
+                              : 'text-zinc-500 hover:bg-zinc-100'
+                          }`}
+                        >
+                          {f.label} {f.count}
+                        </button>
+                      );
+                    })}
+                </div>
+              )}
+
+              {/* Card List */}
+              {sortedCards.length === 0 ? (
+                <div className="py-8 text-center">
+                  <p className="text-xs text-zinc-400 mb-3">
+                    添加你的信用卡，自动测算 5/24、家族互斥、各州锁局与退年费窗口
+                  </p>
                   <button
-                    type="submit"
-                    disabled={!query.trim()}
-                    className="ml-auto h-8 px-2.5 shrink-0 rounded-lg bg-slate-900 text-white text-xs font-medium hover:bg-slate-800 disabled:opacity-40 inline-flex items-center gap-1"
+                    type="button"
+                    onClick={() => updateProfile({ cards: buildSampleCards(today) })}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50 hover:bg-zinc-100 text-xs font-medium text-zinc-700 transition-colors"
                   >
-                    <Plus className="w-3.5 h-3.5" />
-                    添加
+                    <Sparkles className="w-3.5 h-3.5 text-zinc-500" />
+                    载入示例卡包看效果
                   </button>
                 </div>
-              </form>
-            )}
+              ) : filteredCards.length === 0 ? (
+                <div className="py-8 text-center text-xs text-zinc-400">
+                  当前筛选下无卡片 ·{' '}
+                  <button
+                    type="button"
+                    onClick={() => setWalletFilter('all')}
+                    className="text-zinc-700 underline hover:text-zinc-950"
+                  >
+                    查看全部
+                  </button>
+                </div>
+              ) : (
+                <ul
+                  className={`divide-y divide-zinc-100 mt-1 overflow-y-auto ${
+                    shouldStretchWallet ? 'flex-1 min-h-0 max-h-[480px] lg:max-h-none' : ''
+                  }`}
+                >
+                  {filteredCards.map((card) => {
+                    const in524 = isCardIn524(card, today, profile.excludeAuFrom524, useEx);
+                    const { exDrop, safeDrop } = get524DropDates(card.openedDate);
+                    const dropStr = formatYmd(useEx ? exDrop : safeDrop).slice(0, 7);
+                    const isEditing = editingId === card.id;
 
-            {/* Filter Capsules (Only when >= 5 cards to stay ultra-clean) */}
-            {sortedCards.length >= 5 && (
-              <div className="shrink-0 pb-2 border-b border-slate-100 flex items-center gap-1 flex-wrap">
-                {(
-                  [
-                    { id: 'all' as const, label: '全部', count: walletCounts.all, show: true },
-                    {
-                      id: 'in524' as const,
-                      label: '占 5/24',
-                      count: walletCounts.in524,
-                      show: true,
-                    },
-                    { id: 'active' as const, label: '在用', count: walletCounts.active, show: true },
-                    {
-                      id: 'business' as const,
-                      label: '商卡',
-                      count: walletCounts.business,
-                      show: walletCounts.business > 0 || walletFilter === 'business',
-                    },
-                    {
-                      id: 'closed' as const,
-                      label: '已关',
-                      count: walletCounts.closed,
-                      show: walletCounts.closed > 0 || walletFilter === 'closed',
-                    },
-                  ] as const
-                )
-                  .filter((f) => f.show)
-                  .map((f) => {
-                    const active = walletFilter === f.id;
                     return (
-                      <button
-                        key={f.id}
-                        type="button"
-                        onClick={() => setWalletFilter(f.id)}
-                        className={`px-2 py-0.5 rounded-md text-[11px] tabular-nums transition ${
-                          active
-                            ? 'bg-slate-900 text-white font-medium'
-                            : 'text-slate-500 hover:bg-slate-100'
-                        }`}
+                      <li
+                        key={card.id}
+                        className={`group py-2.5 ${card.closed ? 'opacity-50' : ''}`}
                       >
-                        {f.label} {f.count}
-                      </button>
-                    );
-                  })}
-              </div>
-            )}
-
-            {/* Card List */}
-            {sortedCards.length === 0 ? (
-              <div className="py-10 text-center">
-                <p className="text-xs text-slate-400 mb-3">
-                  添加你的信用卡，自动测算 5/24、家族互斥、各州锁局与退年费窗口
-                </p>
-                <button
-                  type="button"
-                  onClick={() => updateProfile({ cards: buildSampleCards(today) })}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-slate-500" />
-                  载入示例卡包看效果
-                </button>
-              </div>
-            ) : filteredCards.length === 0 ? (
-              <div className="py-8 text-center text-xs text-slate-400">
-                当前筛选下无卡片 ·{' '}
-                <button
-                  type="button"
-                  onClick={() => setWalletFilter('all')}
-                  className="text-slate-700 underline hover:text-slate-900"
-                >
-                  查看全部
-                </button>
-              </div>
-            ) : (
-              <ul className="divide-y divide-slate-100 mt-1 flex-1 min-h-0 overflow-y-auto max-h-[480px] lg:max-h-none">
-                {filteredCards.map((card) => {
-                  const in524 = isCardIn524(card, today, profile.excludeAuFrom524, useEx);
-                  const { exDrop, safeDrop } = get524DropDates(card.openedDate);
-                  const dropStr = formatYmd(useEx ? exDrop : safeDrop).slice(0, 7);
-                  const isEditing = editingId === card.id;
-
-                  return (
-                    <li
-                      key={card.id}
-                      className={`group py-2.5 ${card.closed ? 'opacity-55' : ''}`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1.5 min-w-0">
-                            <span
-                              className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium border ${
-                                ISSUER_BADGE_COLORS[card.issuer]
-                              }`}
-                            >
-                              {ISSUER_LABELS[card.issuer]}
-                            </span>
-                            <span
-                              title={card.name}
-                              className={`min-w-0 truncate text-xs font-medium ${
-                                card.closed ? 'line-through text-slate-500' : 'text-slate-900'
-                              }`}
-                            >
-                              {card.name}
-                            </span>
-                            {card.closed && (
-                              <span className="shrink-0 px-1.5 py-0.5 rounded bg-slate-100 text-[10px] text-slate-500">
-                                已关
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5 min-w-0">
+                              <span
+                                className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                                  ISSUER_BADGE_COLORS[card.issuer]
+                                }`}
+                              >
+                                {ISSUER_LABELS[card.issuer]}
                               </span>
+                              <span
+                                title={card.name}
+                                className={`min-w-0 truncate text-xs font-medium ${
+                                  card.closed ? 'line-through text-zinc-500' : 'text-zinc-900'
+                                }`}
+                              >
+                                {card.name}
+                              </span>
+                              {card.closed && (
+                                <span className="shrink-0 px-1.5 py-0.5 rounded bg-zinc-100 text-[10px] text-zinc-500">
+                                  已关
+                                </span>
+                              )}
+                            </div>
+
+                            {!isEditing && (
+                              <div className="mt-1 flex items-center gap-2 text-[11px] text-zinc-400 tabular-nums flex-wrap">
+                                <span>
+                                  {card.openedDate}
+                                  {card.closed && card.closedDate ? ` → ${card.closedDate}` : ''}
+                                </span>
+                                {card.annualFee > 0 && !card.closed && (
+                                  <span>· ${card.annualFee}/年</span>
+                                )}
+                                {card.kind === 'business' && !card.reportsToPersonal && (
+                                  <span className="text-zinc-500">· 商卡不占 5/24</span>
+                                )}
+                                {card.kind === 'business' && card.reportsToPersonal && (
+                                  <span className="text-amber-600 font-medium">
+                                    · 商卡上个人信报
+                                  </span>
+                                )}
+                                {card.kind === 'au' && (
+                                  <span className="text-amber-600 font-medium">· 副卡</span>
+                                )}
+                                {in524 && (
+                                  <span className="text-zinc-600 font-medium">
+                                    · 占 5/24 ({dropStr} 出)
+                                  </span>
+                                )}
+                              </div>
                             )}
                           </div>
 
                           {!isEditing && (
-                            <div className="mt-1 flex items-center gap-2 text-[11px] text-slate-400 tabular-nums flex-wrap">
-                              <span>
-                                {card.openedDate}
-                                {card.closed && card.closedDate ? ` → ${card.closedDate}` : ''}
-                              </span>
-                              {card.annualFee > 0 && !card.closed && (
-                                <span>· ${card.annualFee}/年</span>
-                              )}
-                              {card.kind === 'business' && !card.reportsToPersonal && (
-                                <span className="text-slate-500">· 商卡不占 5/24</span>
-                              )}
-                              {card.kind === 'business' && card.reportsToPersonal && (
-                                <span className="text-amber-600">· 商卡上个人信报</span>
-                              )}
-                              {card.kind === 'au' && <span className="text-amber-600">· 副卡</span>}
-                              {in524 && (
-                                <span className="text-blue-600">· 占 5/24 ({dropStr} 出)</span>
-                              )}
+                            <div className="flex items-center gap-1 shrink-0">
+                              {/* Mobile subtle edit trigger */}
+                              <button
+                                type="button"
+                                onClick={() => startEditCard(card)}
+                                className="sm:hidden p-1 text-zinc-300 hover:text-zinc-600"
+                                title="编辑或更改状态"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+
+                              {/* Desktop hover-only actions: zero resting noise on active cards */}
+                              <div className="hidden sm:flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+                                <button
+                                  type="button"
+                                  onClick={() => startEditCard(card)}
+                                  className="p-1 text-zinc-400 hover:text-zinc-700"
+                                  title="修改日期或年费"
+                                >
+                                  <Pencil className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleToggleClosed(card.id)}
+                                  className="px-1.5 py-0.5 rounded border border-zinc-200/80 text-[11px] text-zinc-500 hover:bg-zinc-50 bg-white"
+                                  title="已关卡仍计入 24 个月内 5/24，但释放卡槽与年费提醒"
+                                >
+                                  {card.closed ? '恢复在用' : '标为已关'}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteCard(card.id)}
+                                  className="p-1 text-zinc-400 hover:text-rose-500"
+                                  title="删除"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </div>
                           )}
                         </div>
 
-                        {!isEditing && (
-                          <div className="flex items-center gap-1 shrink-0">
-                            {/* Mobile subtle edit trigger */}
+                        {isEditing && (
+                          <div className="mt-2 flex items-center gap-1.5 flex-wrap">
+                            <input
+                              type="date"
+                              value={editDate}
+                              onChange={(e) => setEditDate(e.target.value)}
+                              className="h-7 rounded border border-zinc-200/80 px-1.5 text-xs tabular-nums"
+                            />
+                            <select
+                              value={editKind}
+                              onChange={(e) => setEditKind(e.target.value as CardKind)}
+                              className="h-7 rounded border border-zinc-200/80 bg-white px-1.5 text-xs"
+                            >
+                              <option value="personal">个人</option>
+                              <option value="business">商卡</option>
+                              <option value="au">副卡</option>
+                            </select>
+                            <div className="flex items-center h-7 rounded border border-zinc-200/80 px-1.5 text-xs w-20">
+                              <span className="text-zinc-400 mr-0.5">$</span>
+                              <input
+                                type="number"
+                                min={0}
+                                value={editFee}
+                                onChange={(e) => setEditFee(e.target.value)}
+                                className="w-full tabular-nums focus:outline-none"
+                              />
+                            </div>
                             <button
                               type="button"
-                              onClick={() => startEditCard(card)}
-                              className="sm:hidden p-1 text-slate-300 hover:text-slate-600"
-                              title="编辑或更改状态"
+                              onClick={() => {
+                                handleToggleClosed(card.id);
+                                setEditingId(null);
+                              }}
+                              className="h-7 px-2 rounded border border-zinc-200/80 text-zinc-600 hover:bg-zinc-50 text-xs"
                             >
-                              <Pencil className="w-3.5 h-3.5" />
+                              {card.closed ? '恢复在用' : '标已关'}
                             </button>
-
-                            {/* Desktop hover-only actions: zero resting noise on active cards */}
-                            <div className="hidden sm:flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
-                              <button
-                                type="button"
-                                onClick={() => startEditCard(card)}
-                                className="p-1 text-slate-400 hover:text-slate-700"
-                                title="修改日期或年费"
-                              >
-                                <Pencil className="w-3.5 h-3.5" />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleToggleClosed(card.id)}
-                                className="px-1.5 py-0.5 rounded border border-slate-200 text-[11px] text-slate-500 hover:bg-slate-50 bg-white"
-                                title="已关卡仍计入 24 个月内 5/24，但释放卡槽与年费提醒"
-                              >
-                                {card.closed ? '恢复在用' : '标为已关'}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleDeleteCard(card.id)}
-                                className="p-1 text-slate-400 hover:text-rose-500"
-                                title="删除"
-                              >
-                                <Trash2 className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
+                            <button
+                              type="button"
+                              onClick={() => saveEditCard(card)}
+                              className="h-7 px-2 rounded bg-zinc-900 text-white text-xs inline-flex items-center gap-0.5"
+                            >
+                              <Check className="w-3 h-3" />
+                              保存
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCard(card.id)}
+                              className="h-7 px-1.5 rounded border border-zinc-200/80 text-rose-500 hover:bg-rose-50 text-xs inline-flex items-center"
+                              title="删除卡片"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingId(null)}
+                              className="h-7 px-1.5 rounded border border-zinc-200/80 text-zinc-500 text-xs inline-flex items-center"
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
                           </div>
                         )}
-                      </div>
-
-                      {isEditing && (
-                        <div className="mt-2 flex items-center gap-1.5 flex-wrap">
-                          <input
-                            type="date"
-                            value={editDate}
-                            onChange={(e) => setEditDate(e.target.value)}
-                            className="h-7 rounded border border-slate-200 px-1.5 text-xs tabular-nums"
-                          />
-                          <select
-                            value={editKind}
-                            onChange={(e) => setEditKind(e.target.value as CardKind)}
-                            className="h-7 rounded border border-slate-200 bg-white px-1.5 text-xs"
-                          >
-                            <option value="personal">个人</option>
-                            <option value="business">商卡</option>
-                            <option value="au">副卡</option>
-                          </select>
-                          <div className="flex items-center h-7 rounded border border-slate-200 px-1.5 text-xs w-20">
-                            <span className="text-slate-400 mr-0.5">$</span>
-                            <input
-                              type="number"
-                              min={0}
-                              value={editFee}
-                              onChange={(e) => setEditFee(e.target.value)}
-                              className="w-full tabular-nums focus:outline-none"
-                            />
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => {
-                              handleToggleClosed(card.id);
-                              setEditingId(null);
-                            }}
-                            className="h-7 px-2 rounded border border-slate-200 text-slate-600 hover:bg-slate-50 text-xs"
-                          >
-                            {card.closed ? '恢复在用' : '标已关'}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => saveEditCard(card)}
-                            className="h-7 px-2 rounded bg-slate-900 text-white text-xs inline-flex items-center gap-0.5"
-                          >
-                            <Check className="w-3 h-3" />
-                            保存
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteCard(card.id)}
-                            className="h-7 px-1.5 rounded border border-slate-200 text-rose-500 hover:bg-rose-50 text-xs inline-flex items-center"
-                            title="删除卡片"
-                          >
-                            <Trash2 className="w-3 h-3" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingId(null)}
-                            className="h-7 px-1.5 rounded border border-slate-200 text-slate-500 text-xs inline-flex items-center"
-                          >
-                            <X className="w-3 h-3" />
-                          </button>
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
             </section>
           </div>
 
           {/* RIGHT COLUMN: 2 Clean Diagnostic Cards */}
           <div className="lg:col-span-7 flex flex-col gap-5">
             {/* CARD 1: All-Issuer Velocity Rules + Optional Target Card Pre-flight */}
-            <section className="bg-white border border-slate-200 rounded-xl p-4">
+            <section className={CARD_SURFACE}>
               <div className="flex items-center justify-between gap-2 mb-3">
-                <h2 className="text-sm font-semibold text-slate-900">各行申卡红线</h2>
+                <h2 className="text-sm font-semibold text-zinc-950">各行申卡红线</h2>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
@@ -1207,25 +1325,30 @@ export const App: React.FC = () => {
                       key={rule.issuer}
                       type="button"
                       onClick={() => handleSelectRuleTile(rule.issuer)}
-                      className={`text-left rounded-lg border p-3 transition ${
+                      className={`text-left rounded-lg border p-3 transition-all duration-150 ${
                         isSelected
-                          ? 'border-slate-900 bg-slate-50/70'
-                          : 'border-slate-200 hover:border-slate-300 bg-white'
+                          ? 'border-zinc-900 ring-1 ring-zinc-900 bg-zinc-50/40 shadow-[0_1px_3px_rgba(0,0,0,0.06)]'
+                          : 'border-zinc-200/80 hover:border-zinc-300 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.02)]'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-1 mb-1">
-                        <span className="text-xs font-medium text-slate-600">{rule.label}</span>
+                      <div className="flex items-center justify-between gap-1.5 mb-1.5">
+                        <span className="inline-flex items-center gap-1.5 min-w-0">
+                          <IssuerMark issuer={rule.issuer} />
+                          <span className="text-xs font-medium text-zinc-700 truncate">
+                            {rule.label}
+                          </span>
+                        </span>
                         <span
-                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium border ${st.badge}`}
+                          className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium border ${st.badge}`}
                         >
                           <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
                           {st.text}
                         </span>
                       </div>
-                      <div className="text-base font-semibold text-slate-900 tabular-nums">
+                      <div className="text-[17px] leading-snug font-semibold tracking-tight text-zinc-950 tabular-nums">
                         {rule.headline}
                       </div>
-                      <div className="mt-0.5 text-[11px] text-slate-500 truncate">
+                      <div className="mt-0.5 text-[11px] text-zinc-500 truncate tabular-nums">
                         {rule.subline}
                       </div>
                     </button>
@@ -1234,33 +1357,33 @@ export const App: React.FC = () => {
               </div>
 
               {selectedRuleSummary && (
-                <div className="mt-3 pt-3 border-t border-slate-100">
+                <div className="mt-3 pt-3 border-t border-zinc-100">
                   <div className="flex flex-wrap items-center gap-2">
                     {selectedRuleSummary.metrics.map((m) => {
                       const chipTone =
                         m.status === 'blocked'
-                          ? 'bg-rose-50/70 border-rose-200 text-rose-900'
+                          ? 'bg-rose-50/60 border-rose-200/80 text-rose-900'
                           : m.status === 'warn'
-                          ? 'bg-amber-50/70 border-amber-200 text-amber-900'
-                          : 'bg-slate-50 border-slate-200/80 text-slate-800';
+                          ? 'bg-amber-50/60 border-amber-200/80 text-amber-900'
+                          : 'bg-zinc-50 border-zinc-200/75 text-zinc-800';
                       return (
                         <div
                           key={m.label}
                           className={`px-2.5 py-1 rounded-lg border text-xs tabular-nums inline-flex items-center gap-1.5 ${chipTone}`}
                         >
-                          <span className="text-slate-500">{m.label}</span>
-                          <span className="font-semibold">{m.value}</span>
+                          <span className="text-zinc-500">{m.label}</span>
+                          <span className="font-semibold tracking-tight">{m.value}</span>
                         </div>
                       );
                     })}
 
                     {selectedRuleSummary.issuer === 'BoA' && (
-                      <label className="ml-auto inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer select-none">
+                      <label className="ml-auto inline-flex items-center gap-1.5 text-xs text-zinc-600 cursor-pointer select-none tabular-nums">
                         <input
                           type="checkbox"
                           checked={profile.hasBoaRelationship}
                           onChange={(e) => updateProfile({ hasBoaRelationship: e.target.checked })}
-                          className="rounded border-slate-300"
+                          className="rounded border-zinc-300 accent-zinc-900"
                         />
                         <span>有 BoA 厚砖/PR (7/12)</span>
                       </label>
@@ -1268,12 +1391,12 @@ export const App: React.FC = () => {
 
                     {selectedRuleSummary.issuer === 'Chase' &&
                       (evaluation.auIn524 > 0 || profile.excludeAuFrom524) && (
-                        <label className="ml-auto inline-flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer select-none">
+                        <label className="ml-auto inline-flex items-center gap-1.5 text-xs text-zinc-600 cursor-pointer select-none">
                           <input
                             type="checkbox"
                             checked={profile.excludeAuFrom524}
                             onChange={(e) => updateProfile({ excludeAuFrom524: e.target.checked })}
-                            className="rounded border-slate-300"
+                            className="rounded border-zinc-300 accent-zinc-900"
                           />
                           <span>Recon 剔除副卡</span>
                         </label>
@@ -1290,7 +1413,7 @@ export const App: React.FC = () => {
                               ? 'text-rose-700'
                               : al.level === 'warn'
                               ? 'text-amber-700'
-                              : 'text-slate-500'
+                              : 'text-zinc-500'
                           }`}
                         >
                           · {al.text}
@@ -1302,9 +1425,9 @@ export const App: React.FC = () => {
               )}
 
               {/* Compact Single-Line Target Card Pre-flight Selector (Scoped to Selected Issuer) */}
-              <div className="mt-3 pt-3 border-t border-slate-100">
+              <div className="mt-3 pt-3 border-t border-zinc-100">
                 <div className="flex items-center gap-2">
-                  <span className="text-xs text-slate-500 shrink-0">
+                  <span className="text-xs text-zinc-500 shrink-0">
                     {issuerFilterMode === 'single'
                       ? `模拟申 ${ISSUER_LABELS[selectedBureauIssuer]}：`
                       : '模拟申其他行：'}
@@ -1313,7 +1436,7 @@ export const App: React.FC = () => {
                     aria-label="模拟申新卡排雷"
                     value={targetCardId}
                     onChange={(e) => handleTargetCardChange(e.target.value)}
-                    className="flex-1 min-w-0 h-8 rounded-lg border border-slate-200 bg-slate-50/60 px-2.5 text-xs text-slate-700 focus:outline-none focus:border-slate-400"
+                    className="flex-1 min-w-0 h-8 rounded-lg border border-zinc-200/80 bg-zinc-50/60 px-2.5 text-xs text-zinc-700 tabular-nums focus:outline-none focus:border-zinc-400 transition-colors"
                   >
                     <option value="">
                       {issuerFilterMode === 'single'
@@ -1334,7 +1457,7 @@ export const App: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => setTargetCardId('')}
-                      className="text-xs text-slate-400 hover:text-slate-600 px-1"
+                      className="text-xs text-zinc-400 hover:text-zinc-700 px-1 transition-colors"
                     >
                       清除
                     </button>
@@ -1343,12 +1466,12 @@ export const App: React.FC = () => {
 
                 {targetCheck && (
                   <div
-                    className={`mt-2.5 rounded-lg border p-2.5 text-xs space-y-1 ${
+                    className={`mt-2.5 rounded-lg border p-2.5 text-xs space-y-1 tabular-nums ${
                       targetCheck.verdict === 'blocked'
-                        ? 'bg-rose-50/60 border-rose-200 text-rose-900'
+                        ? 'bg-rose-50/55 border-rose-200/85 text-rose-950'
                         : targetCheck.verdict === 'warn'
-                        ? 'bg-amber-50/60 border-amber-200 text-amber-900'
-                        : 'bg-emerald-50/60 border-emerald-200 text-emerald-900'
+                        ? 'bg-amber-50/55 border-amber-200/85 text-amber-950'
+                        : 'bg-emerald-50/55 border-emerald-200/85 text-emerald-950'
                     }`}
                   >
                     <div className="font-medium flex items-center gap-1.5">
@@ -1362,7 +1485,7 @@ export const App: React.FC = () => {
                       </span>
                     </div>
                     {targetCheck.messages.map((m, idx) => (
-                      <div key={idx} className="text-slate-700 leading-relaxed pl-3">
+                      <div key={idx} className="text-zinc-700 leading-relaxed pl-3">
                         · {m.text}
                       </div>
                     ))}
@@ -1372,9 +1495,9 @@ export const App: React.FC = () => {
             </section>
 
             {/* CARD 2: State Credit Bureau & Freeze Reference */}
-            <section className="bg-white border border-slate-200 rounded-xl p-4">
+            <section className={CARD_SURFACE}>
               <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
-                <h2 className="text-sm font-semibold text-slate-900">
+                <h2 className="text-sm font-semibold text-zinc-950">
                   {profile.state} 州信用局与锁局参考
                 </h2>
                 <div className="flex items-center gap-1 flex-wrap">
@@ -1383,10 +1506,10 @@ export const App: React.FC = () => {
                       key={b.id}
                       type="button"
                       onClick={() => handleSelectBureauPill(b.id)}
-                      className={`px-2 py-0.5 rounded-md text-xs transition ${
+                      className={`px-2 py-0.5 rounded-md text-xs transition-colors ${
                         selectedBureauIssuer === b.id
-                          ? 'bg-slate-900 text-white font-medium'
-                          : 'text-slate-500 hover:bg-slate-100'
+                          ? 'bg-zinc-900 text-white font-medium'
+                          : 'text-zinc-500 hover:bg-zinc-100'
                       }`}
                     >
                       {b.label}
@@ -1396,22 +1519,22 @@ export const App: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2 flex-wrap text-xs mb-2">
-                <span className="text-slate-500">主力 Pull：</span>
+                <span className="text-zinc-500">主力 Pull：</span>
                 {bureauAdvice.primary.map((b) => (
                   <span
                     key={b}
-                    className="px-2 py-0.5 rounded bg-slate-900 text-white font-medium"
+                    className="px-2 py-0.5 rounded bg-zinc-900 text-white font-medium tracking-tight"
                   >
                     {b}
                   </span>
                 ))}
                 {bureauAdvice.secondary.length > 0 && (
                   <>
-                    <span className="text-slate-400 ml-1">偶见：</span>
+                    <span className="text-zinc-400 ml-1">偶见：</span>
                     {bureauAdvice.secondary.map((b) => (
                       <span
                         key={b}
-                        className="px-2 py-0.5 rounded border border-slate-200 text-slate-600"
+                        className="px-2 py-0.5 rounded border border-zinc-200/80 text-zinc-600"
                       >
                         {b}
                       </span>
@@ -1420,8 +1543,10 @@ export const App: React.FC = () => {
                 )}
               </div>
 
-              <p className="text-xs text-slate-600 leading-relaxed">{bureauAdvice.tip}</p>
-              <p className="mt-1.5 pt-1.5 border-t border-slate-100 text-xs text-slate-500 leading-relaxed tabular-nums">
+              <p className="text-xs text-zinc-600 leading-relaxed tabular-nums">
+                {bureauAdvice.tip}
+              </p>
+              <p className="mt-1.5 pt-1.5 border-t border-zinc-100 text-xs text-zinc-500 leading-relaxed tabular-nums">
                 {bureauAdvice.recon}
               </p>
             </section>
@@ -1431,15 +1556,15 @@ export const App: React.FC = () => {
         {/* FULL-WIDTH BOTTOM BAR: Annual Fee & Downgrade Anti-Clawback Timeline */}
         <section
           ref={feeSectionRef}
-          className={`mt-5 bg-white border rounded-xl p-4 transition-shadow ${
-            feeHighlight ? 'border-amber-300 ring-2 ring-amber-200' : 'border-slate-200'
+          className={`mt-5 bg-white border rounded-xl p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all ${
+            feeHighlight ? 'border-amber-300 ring-2 ring-amber-200/70' : 'border-zinc-200/80'
           }`}
         >
           <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-sm font-semibold text-slate-900">年费与免年费降级日历</h2>
+              <h2 className="text-sm font-semibold text-zinc-950">年费与免年费降级日历</h2>
               {totalActiveAnnualFee > 0 && (
-                <span className="text-xs text-slate-400 tabular-nums">
+                <span className="text-xs text-zinc-400 tabular-nums">
                   在用合计 ${totalActiveAnnualFee}/年 · 共 {feeTimeline.length} 张年费卡
                 </span>
               )}
@@ -1448,19 +1573,19 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={handleExportIcs}
-                className="h-7 px-2.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-medium text-slate-700 inline-flex items-center gap-1"
+                className="h-7 px-2.5 rounded-lg border border-zinc-200/80 hover:bg-zinc-50 text-xs font-medium text-zinc-700 inline-flex items-center gap-1 transition-colors"
               >
-                <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                <Calendar className="w-3.5 h-3.5 text-zinc-500" />
                 导出 .ics 日历
               </button>
             )}
           </div>
 
           {feeTimeline.length === 0 ? (
-            <p className="text-xs text-slate-400 py-2">暂无在用年费卡</p>
+            <p className="text-xs text-zinc-400 py-2">暂无在用年费卡</p>
           ) : (
             <>
-              <div className="divide-y divide-slate-100">
+              <div className="divide-y divide-zinc-100">
                 {visibleFeeItems.map((item) => {
                   const inRefundWindow = item.daysFromToday <= 0;
                   const upcomingSoon = item.daysFromToday > 0 && item.daysFromToday <= 45;
@@ -1479,17 +1604,17 @@ export const App: React.FC = () => {
                           </span>
                           <span
                             title={item.card.name}
-                            className="text-xs font-medium text-slate-900 truncate min-w-0"
+                            className="text-xs font-medium text-zinc-900 truncate min-w-0"
                           >
                             {item.card.name}
                           </span>
-                          <span className="text-xs text-slate-400 tabular-nums shrink-0">
+                          <span className="text-xs text-zinc-400 tabular-nums shrink-0">
                             ${item.card.annualFee}
                           </span>
                         </div>
 
                         {/* Col 5-9: 365-day Safe Date & Free Downgrade Path */}
-                        <div className="md:col-span-6 text-[11px] text-slate-500 tabular-nums min-w-0">
+                        <div className="md:col-span-6 text-[11px] text-zinc-500 tabular-nums min-w-0">
                           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
                             <span className="shrink-0">满365天：{item.anniversaryDate}</span>
                             <span className="truncate" title={item.card.downgradeTo}>
@@ -1508,10 +1633,10 @@ export const App: React.FC = () => {
                           <span
                             className={`shrink-0 px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums ${
                               inRefundWindow
-                                ? 'bg-amber-50 text-amber-700 border border-amber-200'
+                                ? 'bg-amber-50 text-amber-700 border border-amber-200/80'
                                 : upcomingSoon
-                                ? 'bg-blue-50 text-blue-700'
-                                : 'bg-slate-100 text-slate-600'
+                                ? 'bg-zinc-900 text-white'
+                                : 'bg-zinc-100 text-zinc-600'
                             }`}
                           >
                             {inRefundWindow
@@ -1528,11 +1653,11 @@ export const App: React.FC = () => {
               </div>
 
               {(hiddenFeeCount > 0 || (showAllFees && feeTimeline.length > 4)) && (
-                <div className="mt-3 pt-2.5 border-t border-slate-100 flex justify-center">
+                <div className="mt-3 pt-2.5 border-t border-zinc-100 flex justify-center">
                   <button
                     type="button"
                     onClick={() => setShowAllFees((v) => !v)}
-                    className="inline-flex items-center gap-1 text-xs text-slate-500 hover:text-slate-800 transition"
+                    className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-800 tabular-nums transition-colors"
                   >
                     {showAllFees ? (
                       <>

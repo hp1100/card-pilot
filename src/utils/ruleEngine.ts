@@ -804,8 +804,13 @@ export function evaluateAllRules(profile: ProfileData, today = new Date()): {
     (c) => c.issuer === 'WellsFargo' && c.kind === 'personal' && isWithinPastDays(c.openedDate, today, 183)
   );
   // U.S. Bank truly prefers 0/6 and <=1/12 unless backed by strong U.S. Bank deposit relationship
-  const usbStatus: RuleStatus =
-    allPersonal6m >= 1 || allPersonal12m >= 2 ? 'warn' : 'ok';
+  const usbHighRisk = allPersonal6m >= 2 || allPersonal12m >= 3;
+  const usbBlocked = wfPersonal6m.length >= 1 || usbHighRisk;
+  const usbStatus: RuleStatus = usbBlocked
+    ? 'blocked'
+    : allPersonal6m >= 1 || allPersonal12m >= 2
+    ? 'warn'
+    : 'ok';
 
   const usbDetails: string[] = [
     allPersonal6m === 0 && allPersonal12m <= 1
@@ -822,12 +827,12 @@ export function evaluateAllRules(profile: ProfileData, today = new Date()): {
     {
       label: 'USB 0/6·1/12',
       value: `${allPersonal6m}/6月·${allPersonal12m}/12月`,
-      status: usbStatus,
+      status: usbHighRisk ? 'blocked' : allPersonal6m >= 1 || allPersonal12m >= 2 ? 'warn' : 'ok',
     },
     {
       label: 'WF 本行 1/6',
       value: `${wfPersonal6m.length}/1`,
-      status: wfPersonal6m.length >= 1 ? 'warn' : 'ok',
+      status: wfPersonal6m.length >= 1 ? 'blocked' : 'ok',
     },
     {
       label: '24月总新户',
@@ -837,10 +842,15 @@ export function evaluateAllRules(profile: ProfileData, today = new Date()): {
   ];
 
   const usbAlerts: { level: RuleStatus; text: string }[] = [];
-  if (allPersonal6m >= 1 || allPersonal12m >= 2) {
+  if (usbHighRisk) {
+    usbAlerts.push({
+      level: 'blocked',
+      text: '已超 U.S. Bank 严苛 0/6·1/12 铁律，无本行 Checking 厚砖直申拒率极高',
+    });
+  } else if (allPersonal6m >= 1 || allPersonal12m >= 2) {
     usbAlerts.push({
       level: 'warn',
-      text: '已超 U.S. Bank 严苛 0/6·1/12 线，无本行 Checking 砖直申拒率极高',
+      text: '处于 U.S. Bank 1/6 或 2/12 临界区，建议有本行 Checking/老户关系再申',
     });
   }
   if (count524 >= 6) {
@@ -851,7 +861,7 @@ export function evaluateAllRules(profile: ProfileData, today = new Date()): {
   }
   if (wfPersonal6m.length >= 1) {
     const wfUnlock = formatYmd(addDays(parseLocalDate(wfPersonal6m[0].openedDate), 184));
-    usbAlerts.push({ level: 'warn', text: `Wells Fargo 个人卡 1/6 冷却至 ${wfUnlock}` });
+    usbAlerts.push({ level: 'blocked', text: `Wells Fargo 个人卡 1/6 冷却至 ${wfUnlock}` });
   }
 
   const usbSummary: IssuerRuleSummary = {
