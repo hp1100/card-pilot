@@ -333,10 +333,14 @@ function getStatusStyles(
 }
 
 type WalletFilter = 'all' | 'in524' | 'active' | 'business' | 'closed';
+type MobileTab = 'rules' | 'wallet' | 'fees';
 
 export const App: React.FC = () => {
   const [lang, setLang] = useState<Language>(() => loadInitialLanguage());
   const [store, setStore] = useState<AppStorage>(() => loadInitialStorage());
+  const [mobileTab, setMobileTab] = useState<MobileTab>(() =>
+    loadInitialStorage().P1.cards.length === 0 ? 'wallet' : 'rules'
+  );
   const [selectedBureauIssuer, setSelectedBureauIssuer] = useState<IssuerId>('Chase');
   const [issuerFilterMode, setIssuerFilterMode] = useState<'single' | 'other_group'>('single');
   const [targetCardId, setTargetCardId] = useState<string>('');
@@ -558,9 +562,11 @@ export const App: React.FC = () => {
   const handleBulkImport = () => {
     const imported = parseBulkPasteLines(pasteText);
     if (imported.length === 0) return;
+    const wasEmpty = profile.cards.length === 0;
     updateProfile({ cards: mergeImportedCards(profile.cards, imported) });
     setPasteText('');
     setPasteOpen(false);
+    if (wasEmpty) setMobileTab('rules');
   };
 
   const handleExportJson = () => {
@@ -704,7 +710,10 @@ export const App: React.FC = () => {
   const isAddFormOpen = profile.cards.length < 3 || addFormManualOpen;
 
   const handleJumpToFees = () => {
-    feeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    setMobileTab('fees');
+    window.requestAnimationFrame(() => {
+      feeSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    });
     setFeeHighlight(true);
     window.setTimeout(() => setFeeHighlight(false), 1800);
   };
@@ -811,10 +820,10 @@ export const App: React.FC = () => {
   return (
     <div className="min-h-screen bg-[#FAFAFA] text-zinc-900">
       {/* Top Bar */}
-      <header className="bg-white/95 backdrop-blur-xs border-b border-zinc-200/80">
-        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-2 sm:gap-3">
+      <header className="sticky top-0 z-30 bg-white/95 backdrop-blur-md border-b border-zinc-200/80">
+        <div className="max-w-6xl mx-auto px-3.5 sm:px-4 h-13 sm:h-14 flex items-center justify-between gap-2 sm:gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="font-semibold tracking-tight text-base text-zinc-950 shrink-0">
+            <span className="font-semibold tracking-tight text-[15px] sm:text-base text-zinc-950 shrink-0">
               Card Pilot
             </span>
             <span className="hidden md:inline-flex items-center gap-1.5 text-xs text-zinc-400 truncate">
@@ -825,7 +834,7 @@ export const App: React.FC = () => {
             </span>
           </div>
 
-          <div className="flex items-center gap-1.5 sm:gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
             {/* Language Slider: 中 / EN */}
             <div
               role="group"
@@ -865,7 +874,7 @@ export const App: React.FC = () => {
                   key={p}
                   type="button"
                   onClick={() => setStore((prev) => ({ ...prev, activePlayer: p }))}
-                  className={`px-2.5 py-1 rounded-md transition-all ${
+                  className={`px-2 sm:px-2.5 py-1 rounded-md transition-all ${
                     store.activePlayer === p
                       ? 'bg-white text-zinc-950 shadow-xs'
                       : 'text-zinc-500 hover:text-zinc-800'
@@ -876,26 +885,36 @@ export const App: React.FC = () => {
               ))}
             </div>
 
-            {/* State Selector */}
-            <select
-              aria-label={en ? 'State' : '所在州'}
-              value={profile.state}
-              onChange={(e) => updateProfile({ state: e.target.value })}
-              className="h-8 rounded-lg border border-zinc-200/80 bg-white px-2 text-xs font-medium text-zinc-700 shadow-[0_1px_2px_rgba(0,0,0,0.02)] focus:outline-none focus:border-zinc-400 max-w-[96px] sm:max-w-[175px]"
-            >
-              {US_STATES.map((s) => (
-                <option key={s.code} value={s.code}>
-                  {getStateDisplayName(s, lang)}
-                </option>
-              ))}
-            </select>
+            {/* State Selector (Crisp visual pill + 16px native overlay select so iOS never auto-zooms or wraps) */}
+            <div className="relative h-8 rounded-lg border border-zinc-200/80 bg-white px-2 sm:px-2.5 text-xs font-medium text-zinc-700 shadow-[0_1px_2px_rgba(0,0,0,0.02)] inline-flex items-center gap-1 focus-within:border-zinc-400">
+              <span className="sm:hidden tabular-nums">{profile.state}</span>
+              <span className="hidden sm:inline truncate max-w-[148px]">
+                {getStateDisplayName(
+                  US_STATES.find((s) => s.code === profile.state) ?? US_STATES[4],
+                  lang
+                )}
+              </span>
+              <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
+              <select
+                aria-label={en ? 'State' : '所在州'}
+                value={profile.state}
+                onChange={(e) => updateProfile({ state: e.target.value })}
+                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+              >
+                {US_STATES.map((s) => (
+                  <option key={s.code} value={s.code}>
+                    {getStateDisplayName(s, lang)}
+                  </option>
+                ))}
+              </select>
+            </div>
 
-            {/* Paste & Backup */}
+            {/* Paste & Backup (Export/Import tucked into Wallet ⋯ menu on <sm phones to prevent top-bar overflow) */}
             <button
               type="button"
               onClick={() => setPasteOpen((v) => !v)}
               title={en ? 'Bulk Paste' : '批量粘贴'}
-              className="h-8 px-2.5 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-700 shadow-[0_1px_2px_rgba(0,0,0,0.02)] inline-flex items-center gap-1 transition-colors"
+              className="h-8 px-2 sm:px-2.5 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-700 shadow-[0_1px_2px_rgba(0,0,0,0.02)] inline-flex items-center gap-1 transition-colors"
             >
               <ClipboardPaste className="w-3.5 h-3.5 text-zinc-500" />
               <span className="hidden sm:inline">{en ? 'Bulk Paste' : '批量粘贴'}</span>
@@ -905,7 +924,7 @@ export const App: React.FC = () => {
               type="button"
               onClick={handleExportJson}
               title={en ? 'Export JSON backup' : '导出 JSON 备份'}
-              className="h-8 px-2 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs text-zinc-600 shadow-[0_1px_2px_rgba(0,0,0,0.02)] inline-flex items-center transition-colors"
+              className="hidden sm:inline-flex h-8 px-2 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs text-zinc-600 shadow-[0_1px_2px_rgba(0,0,0,0.02)] items-center transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
             </button>
@@ -914,7 +933,7 @@ export const App: React.FC = () => {
               type="button"
               onClick={() => fileInputRef.current?.click()}
               title={en ? 'Restore JSON backup' : '恢复 JSON 备份'}
-              className="h-8 px-2 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs text-zinc-600 shadow-[0_1px_2px_rgba(0,0,0,0.02)] inline-flex items-center transition-colors"
+              className="hidden sm:inline-flex h-8 px-2 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs text-zinc-600 shadow-[0_1px_2px_rgba(0,0,0,0.02)] items-center transition-colors"
             >
               <Upload className="w-3.5 h-3.5" />
             </button>
@@ -930,7 +949,7 @@ export const App: React.FC = () => {
       </header>
 
       {/* Main Content */}
-      <main className="max-w-6xl mx-auto px-4 py-6">
+      <main className="max-w-6xl mx-auto px-3.5 sm:px-4 py-4 sm:py-6 pb-10">
         {/* Optional Slide-down Bulk Paste Box */}
         {pasteOpen && (
           <div className={`mb-5 ${CARD_SURFACE}`}>
@@ -1034,15 +1053,74 @@ export const App: React.FC = () => {
           </div>
         )}
 
+        {/* Mobile 3-Tab Switcher (<lg only — eliminates 3000px vertical scroll on phones) */}
+        <nav
+          aria-label={en ? 'Mobile sections' : '手机视图切换'}
+          className="lg:hidden mb-3.5 grid grid-cols-3 gap-1 rounded-xl bg-zinc-200/70 p-1 text-xs font-medium"
+        >
+          <button
+            type="button"
+            onClick={() => setMobileTab('rules')}
+            className={`h-8 rounded-lg inline-flex items-center justify-center gap-1.5 transition-all tabular-nums ${
+              mobileTab === 'rules'
+                ? 'bg-white text-zinc-950 shadow-xs'
+                : 'text-zinc-600 active:text-zinc-900'
+            }`}
+          >
+            <span>{en ? 'Rules' : '申卡排雷'}</span>
+            {profile.cards.length > 0 && (
+              <span
+                className={`px-1.5 py-0.2 rounded text-[10px] font-semibold ${
+                  evaluation.count524 >= 5
+                    ? 'bg-rose-100 text-rose-700'
+                    : evaluation.count524 === 4
+                    ? 'bg-amber-100 text-amber-800'
+                    : 'bg-emerald-100 text-emerald-800'
+                }`}
+              >
+                {evaluation.count524}/24
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileTab('wallet')}
+            className={`h-8 rounded-lg inline-flex items-center justify-center gap-1 transition-all tabular-nums ${
+              mobileTab === 'wallet'
+                ? 'bg-white text-zinc-950 shadow-xs'
+                : 'text-zinc-600 active:text-zinc-900'
+            }`}
+          >
+            <span>{en ? 'Wallet' : '卡包'}</span>
+            <span className="text-[11px] text-zinc-400">({profile.cards.length})</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMobileTab('fees')}
+            className={`h-8 rounded-lg inline-flex items-center justify-center gap-1.5 transition-all tabular-nums ${
+              mobileTab === 'fees'
+                ? 'bg-white text-zinc-950 shadow-xs'
+                : 'text-zinc-600 active:text-zinc-900'
+            }`}
+          >
+            <span>{en ? 'Pulls & Fees' : '锁局 & 年费'}</span>
+            {urgentFeeItems.length > 0 && (
+              <span className="w-1.5 h-1.5 rounded-full bg-amber-500 shrink-0" />
+            )}
+          </button>
+        </nav>
+
         <div
-          className={`grid grid-cols-1 lg:grid-cols-12 gap-5 ${
+          className={`grid grid-cols-1 lg:grid-cols-12 gap-4 sm:gap-5 ${
             shouldStretchWallet ? 'lg:min-h-[540px]' : 'items-start'
           }`}
         >
           {/* LEFT COLUMN: Card Wallet */}
           <div
-            className={`lg:col-span-5 ${
-              shouldStretchWallet ? 'lg:relative' : 'self-start lg:sticky lg:top-6'
+            className={`${mobileTab === 'wallet' ? 'block' : 'hidden'} lg:block lg:col-span-5 ${
+              shouldStretchWallet ? 'lg:relative' : 'self-start lg:sticky lg:top-20'
             }`}
           >
             <section
@@ -1081,19 +1159,55 @@ export const App: React.FC = () => {
                       )}
                     </button>
                   )}
-                  {profile.cards.length > 0 && (
-                    <div ref={walletMenuRef} className="relative">
-                      <button
-                        type="button"
-                        onClick={() => setWalletMenuOpen((v) => !v)}
-                        aria-label={en ? 'More wallet actions' : '卡包更多操作'}
-                        title={en ? 'More actions' : '更多操作'}
-                        className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
-                      >
-                        <MoreHorizontal className="w-4 h-4" />
-                      </button>
-                      {walletMenuOpen && (
-                        <div className="absolute right-0 z-20 mt-1 w-40 rounded-lg border border-zinc-200/80 bg-white shadow-md py-1 text-xs">
+                  <div
+                    ref={walletMenuRef}
+                    className={`relative ${profile.cards.length === 0 ? 'sm:hidden' : ''}`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setWalletMenuOpen((v) => !v)}
+                      aria-label={en ? 'More wallet actions' : '卡包更多操作'}
+                      title={en ? 'More actions' : '更多操作'}
+                      className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
+                    >
+                      <MoreHorizontal className="w-4 h-4" />
+                    </button>
+                    {walletMenuOpen && (
+                      <div className="absolute right-0 z-20 mt-1 w-44 rounded-lg border border-zinc-200/80 bg-white shadow-md py-1 text-xs">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWalletMenuOpen(false);
+                            setPasteOpen(true);
+                          }}
+                          className="sm:hidden w-full px-3 py-2 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
+                        >
+                          <ClipboardPaste className="w-3.5 h-3.5 text-zinc-400" />
+                          {en ? 'Bulk Paste Import' : '批量粘贴导入'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWalletMenuOpen(false);
+                            handleExportJson();
+                          }}
+                          className="sm:hidden w-full px-3 py-2 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
+                        >
+                          <Download className="w-3.5 h-3.5 text-zinc-400" />
+                          {en ? 'Export JSON Backup' : '导出 JSON 备份'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWalletMenuOpen(false);
+                            fileInputRef.current?.click();
+                          }}
+                          className="sm:hidden w-full px-3 py-2 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
+                        >
+                          <Upload className="w-3.5 h-3.5 text-zinc-400" />
+                          {en ? 'Restore JSON Backup' : '恢复 JSON 备份'}
+                        </button>
+                        {profile.cards.length > 0 && (
                           <button
                             type="button"
                             onClick={() => {
@@ -1106,14 +1220,14 @@ export const App: React.FC = () => {
                                 setWalletFilter('all');
                               }
                             }}
-                            className="w-full px-3 py-1.5 text-left text-rose-600 hover:bg-rose-50 transition-colors"
+                            className="w-full px-3 py-2 sm:py-1.5 text-left text-rose-600 hover:bg-rose-50 transition-colors border-t border-zinc-100 sm:border-t-0"
                           >
                             {en ? 'Clear Current Wallet' : '清空当前卡包'}
                           </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -1138,7 +1252,7 @@ export const App: React.FC = () => {
                           ? 'Search card or alias (e.g. CSR / Aspire / Brilliant / Biz Plat / CIC)'
                           : '搜简称或输入卡名（如 CSR / 水钻 / 大聪明 / 商白 / CIC）'
                       }
-                      className="w-full h-8 rounded-lg border border-zinc-200/80 px-2.5 text-xs focus:outline-none focus:border-zinc-400"
+                      className="w-full h-9 sm:h-8 rounded-lg border border-zinc-200/80 px-2.5 text-xs focus:outline-none focus:border-zinc-400"
                     />
                     {dropdownOpen && suggestions.length > 0 && (
                       <div className="absolute z-20 mt-1 w-full bg-white border border-zinc-200/80 rounded-lg shadow-md max-h-60 overflow-y-auto py-1">
@@ -1147,7 +1261,7 @@ export const App: React.FC = () => {
                             key={item.id}
                             type="button"
                             onClick={() => handleSelectCatalog(item)}
-                            className="w-full px-3 py-1.5 text-left hover:bg-zinc-50 flex items-center justify-between gap-2 text-xs"
+                            className="w-full px-3 py-2 sm:py-1.5 text-left hover:bg-zinc-50 flex items-center justify-between gap-2 text-xs"
                           >
                             <span className="truncate font-medium text-zinc-800">
                               {getCatalogCardName(item, lang)}
@@ -1168,25 +1282,42 @@ export const App: React.FC = () => {
                     )}
                   </div>
 
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
                     <input
                       type="date"
                       value={openedDate}
                       onChange={(e) => setOpenedDate(e.target.value)}
-                      className="h-8 w-[124px] shrink-0 rounded-lg border border-zinc-200/80 px-1.5 text-xs text-zinc-700 tabular-nums focus:outline-none focus:border-zinc-400"
+                      className="h-9 sm:h-8 flex-1 min-w-[130px] sm:w-[124px] sm:flex-none shrink-0 rounded-lg border border-zinc-200/80 px-1.5 text-xs text-zinc-700 tabular-nums focus:outline-none focus:border-zinc-400"
                     />
 
-                    <select
-                      value={kind}
-                      onChange={(e) => setKind(e.target.value as CardKind)}
-                      className="h-8 shrink-0 rounded-lg border border-zinc-200/80 bg-white px-1.5 text-xs text-zinc-700 focus:outline-none focus:border-zinc-400"
-                    >
-                      <option value="personal">{en ? 'Personal' : '个人'}</option>
-                      <option value="business">{en ? 'Biz' : '商卡'}</option>
-                      <option value="au">{en ? 'AU' : '副卡'}</option>
-                    </select>
+                    <div className="relative h-9 sm:h-8 shrink-0 rounded-lg border border-zinc-200/80 bg-white px-2 text-xs text-zinc-700 inline-flex items-center gap-1 focus-within:border-zinc-400">
+                      <span>
+                        {kind === 'business'
+                          ? en
+                            ? 'Biz'
+                            : '商卡'
+                          : kind === 'au'
+                          ? en
+                            ? 'AU'
+                            : '副卡'
+                          : en
+                          ? 'Personal'
+                          : '个人'}
+                      </span>
+                      <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
+                      <select
+                        aria-label={en ? 'Card type' : '卡片类型'}
+                        value={kind}
+                        onChange={(e) => setKind(e.target.value as CardKind)}
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                      >
+                        <option value="personal">{en ? 'Personal' : '个人'}</option>
+                        <option value="business">{en ? 'Biz' : '商卡'}</option>
+                        <option value="au">{en ? 'AU' : '副卡'}</option>
+                      </select>
+                    </div>
 
-                    <div className="flex items-center h-8 shrink-0 rounded-lg border border-zinc-200/80 px-1.5 text-xs text-zinc-500 w-[72px]">
+                    <div className="flex items-center h-9 sm:h-8 shrink-0 rounded-lg border border-zinc-200/80 px-1.5 text-xs text-zinc-500 w-[76px] sm:w-[72px]">
                       <span className="mr-0.5">$</span>
                       <input
                         type="number"
@@ -1200,20 +1331,25 @@ export const App: React.FC = () => {
                     </div>
 
                     {inferredCustomIssuer === 'Amex' && !pickedCatalog && (
-                      <select
-                        value={amexSlot}
-                        onChange={(e) => setAmexSlot(e.target.value as AmexSlotType)}
-                        className="h-8 shrink-0 rounded-lg border border-zinc-200/80 bg-white px-1.5 text-xs text-zinc-700"
-                      >
-                        <option value="credit">{en ? 'Credit' : '信用卡'}</option>
-                        <option value="charge">Charge</option>
-                      </select>
+                      <div className="relative h-9 sm:h-8 shrink-0 rounded-lg border border-zinc-200/80 bg-white px-2 text-xs text-zinc-700 inline-flex items-center gap-1 focus-within:border-zinc-400">
+                        <span>{amexSlot === 'charge' ? 'Charge' : en ? 'Credit' : '信用卡'}</span>
+                        <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
+                        <select
+                          aria-label={en ? 'Amex slot type' : 'Amex 卡槽类型'}
+                          value={amexSlot}
+                          onChange={(e) => setAmexSlot(e.target.value as AmexSlotType)}
+                          className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                        >
+                          <option value="credit">{en ? 'Credit' : '信用卡'}</option>
+                          <option value="charge">Charge</option>
+                        </select>
+                      </div>
                     )}
 
                     <button
                       type="submit"
                       disabled={!query.trim()}
-                      className="ml-auto h-8 px-2.5 shrink-0 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 disabled:opacity-40 inline-flex items-center gap-1 transition-colors"
+                      className="ml-auto h-9 sm:h-8 px-3 sm:px-2.5 shrink-0 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 disabled:opacity-40 inline-flex items-center justify-center gap-1 transition-colors"
                     >
                       <Plus className="w-3.5 h-3.5" />
                       {en ? 'Add' : '添加'}
@@ -1290,8 +1426,11 @@ export const App: React.FC = () => {
                   </p>
                   <button
                     type="button"
-                    onClick={() => updateProfile({ cards: buildSampleCards(today) })}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50 hover:bg-zinc-100 text-xs font-medium text-zinc-700 transition-colors"
+                    onClick={() => {
+                      updateProfile({ cards: buildSampleCards(today) });
+                      setMobileTab('rules');
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50 hover:bg-zinc-100 text-xs font-medium text-zinc-700 transition-colors"
                   >
                     <Sparkles className="w-3.5 h-3.5 text-zinc-500" />
                     {en ? 'Load Sample Wallet' : '载入示例卡包看效果'}
@@ -1311,7 +1450,7 @@ export const App: React.FC = () => {
               ) : (
                 <ul
                   className={`divide-y divide-zinc-100 mt-1 overflow-y-auto ${
-                    shouldStretchWallet ? 'flex-1 min-h-0 max-h-[480px] lg:max-h-none' : ''
+                    shouldStretchWallet ? 'lg:flex-1 lg:min-h-0' : ''
                   }`}
                 >
                   {filteredCards.map((card) => {
@@ -1390,11 +1529,11 @@ export const App: React.FC = () => {
 
                           {!isEditing && (
                             <div className="flex items-center gap-1 shrink-0">
-                              {/* Mobile subtle edit trigger */}
+                              {/* Mobile touch-friendly edit trigger (32x32 hit box) */}
                               <button
                                 type="button"
                                 onClick={() => startEditCard(card)}
-                                className="sm:hidden p-1 text-zinc-300 hover:text-zinc-600"
+                                className="sm:hidden w-8 h-8 -mr-1 inline-flex items-center justify-center rounded-lg text-zinc-400 active:bg-zinc-100 hover:text-zinc-700"
                                 title={en ? 'Edit or change status' : '编辑或更改状态'}
                               >
                                 <Pencil className="w-3.5 h-3.5" />
@@ -1447,18 +1586,34 @@ export const App: React.FC = () => {
                               type="date"
                               value={editDate}
                               onChange={(e) => setEditDate(e.target.value)}
-                              className="h-7 rounded border border-zinc-200/80 px-1.5 text-xs tabular-nums"
+                              className="h-8 sm:h-7 rounded border border-zinc-200/80 px-1.5 text-xs tabular-nums"
                             />
-                            <select
-                              value={editKind}
-                              onChange={(e) => setEditKind(e.target.value as CardKind)}
-                              className="h-7 rounded border border-zinc-200/80 bg-white px-1.5 text-xs"
-                            >
-                              <option value="personal">{en ? 'Personal' : '个人'}</option>
-                              <option value="business">{en ? 'Biz' : '商卡'}</option>
-                              <option value="au">{en ? 'AU' : '副卡'}</option>
-                            </select>
-                            <div className="flex items-center h-7 rounded border border-zinc-200/80 px-1.5 text-xs w-20">
+                            <div className="relative h-8 sm:h-7 rounded border border-zinc-200/80 bg-white px-2 text-xs inline-flex items-center gap-1">
+                              <span>
+                                {editKind === 'business'
+                                  ? en
+                                    ? 'Biz'
+                                    : '商卡'
+                                  : editKind === 'au'
+                                  ? en
+                                    ? 'AU'
+                                    : '副卡'
+                                  : en
+                                  ? 'Personal'
+                                  : '个人'}
+                              </span>
+                              <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
+                              <select
+                                value={editKind}
+                                onChange={(e) => setEditKind(e.target.value as CardKind)}
+                                className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                              >
+                                <option value="personal">{en ? 'Personal' : '个人'}</option>
+                                <option value="business">{en ? 'Biz' : '商卡'}</option>
+                                <option value="au">{en ? 'AU' : '副卡'}</option>
+                              </select>
+                            </div>
+                            <div className="flex items-center h-8 sm:h-7 rounded border border-zinc-200/80 px-1.5 text-xs w-20">
                               <span className="text-zinc-400 mr-0.5">$</span>
                               <input
                                 type="number"
@@ -1474,7 +1629,7 @@ export const App: React.FC = () => {
                                 handleToggleClosed(card.id);
                                 setEditingId(null);
                               }}
-                              className="h-7 px-2 rounded border border-zinc-200/80 text-zinc-600 hover:bg-zinc-50 text-xs"
+                              className="h-8 sm:h-7 px-2.5 sm:px-2 rounded border border-zinc-200/80 text-zinc-600 hover:bg-zinc-50 text-xs"
                             >
                               {card.closed
                                 ? en
@@ -1487,7 +1642,7 @@ export const App: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => saveEditCard(card)}
-                              className="h-7 px-2 rounded bg-zinc-900 text-white text-xs inline-flex items-center gap-0.5"
+                              className="h-8 sm:h-7 px-2.5 sm:px-2 rounded bg-zinc-900 text-white text-xs inline-flex items-center gap-0.5"
                             >
                               <Check className="w-3 h-3" />
                               {en ? 'Save' : '保存'}
@@ -1495,17 +1650,17 @@ export const App: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => handleDeleteCard(card.id)}
-                              className="h-7 px-1.5 rounded border border-zinc-200/80 text-rose-500 hover:bg-rose-50 text-xs inline-flex items-center"
+                              className="h-8 sm:h-7 px-2 sm:px-1.5 rounded border border-zinc-200/80 text-rose-500 hover:bg-rose-50 text-xs inline-flex items-center"
                               title={en ? 'Delete card' : '删除卡片'}
                             >
-                              <Trash2 className="w-3 h-3" />
+                              <Trash2 className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                             </button>
                             <button
                               type="button"
                               onClick={() => setEditingId(null)}
-                              className="h-7 px-1.5 rounded border border-zinc-200/80 text-zinc-500 text-xs inline-flex items-center"
+                              className="h-8 sm:h-7 px-2 sm:px-1.5 rounded border border-zinc-200/80 text-zinc-500 text-xs inline-flex items-center"
                             >
-                              <X className="w-3 h-3" />
+                              <X className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                             </button>
                           </div>
                         )}
@@ -1518,16 +1673,31 @@ export const App: React.FC = () => {
           </div>
 
           {/* RIGHT COLUMN: 2 Clean Diagnostic Cards */}
-          <div className="lg:col-span-7 flex flex-col gap-5">
+          <div
+            className={`${
+              mobileTab === 'rules' || mobileTab === 'fees' ? 'flex' : 'hidden'
+            } lg:flex lg:col-span-7 flex-col gap-4 sm:gap-5`}
+          >
             {/* CARD 1: All-Issuer Velocity Rules + Optional Target Card Pre-flight */}
-            <section className={CARD_SURFACE}>
+            <section
+              className={`${mobileTab === 'rules' ? 'block' : 'hidden'} lg:block ${CARD_SURFACE}`}
+            >
               <div className="flex items-center justify-between gap-2 mb-3">
                 <h2 className="text-sm font-semibold text-zinc-950">
                   {en ? 'Issuer Velocity & Slot Rules' : '各行申卡红线'}
                 </h2>
+                {profile.cards.length === 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setMobileTab('wallet')}
+                    className="lg:hidden text-xs font-medium text-zinc-600 underline"
+                  >
+                    {en ? '+ Add Cards' : '+ 先去加卡'}
+                  </button>
+                )}
               </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 sm:gap-2.5">
                 {evaluation.rules.map((rule) => {
                   const st = statusStyles[rule.status];
                   const isSelected = BIG_FIVE_ISSUERS.has(rule.issuer)
@@ -1538,7 +1708,7 @@ export const App: React.FC = () => {
                       key={rule.issuer}
                       type="button"
                       onClick={() => handleSelectRuleTile(rule.issuer)}
-                      className={`text-left rounded-lg border p-3 transition-all duration-150 ${
+                      className={`text-left rounded-lg border p-2.5 sm:p-3 transition-all duration-150 ${
                         isSelected
                           ? 'border-zinc-900 ring-1 ring-zinc-900 bg-zinc-50/40 shadow-[0_1px_3px_rgba(0,0,0,0.06)]'
                           : 'border-zinc-200/80 hover:border-zinc-300 bg-white shadow-[0_1px_2px_rgba(0,0,0,0.02)]'
@@ -1649,31 +1819,47 @@ export const App: React.FC = () => {
                       ? 'Check Others:'
                       : '模拟申其他行：'}
                   </span>
-                  <select
-                    aria-label={en ? 'Simulate new card eligibility' : '模拟申新卡排雷'}
-                    value={targetCardId}
-                    onChange={(e) => handleTargetCardChange(e.target.value)}
-                    className="flex-1 min-w-0 h-8 rounded-lg border border-zinc-200/80 bg-zinc-50/60 px-2.5 text-xs text-zinc-700 tabular-nums focus:outline-none focus:border-zinc-400 transition-colors"
-                  >
-                    <option value="">
-                      {issuerFilterMode === 'single'
+                  <div className="relative flex-1 min-w-0 h-9 sm:h-8 rounded-lg border border-zinc-200/80 bg-zinc-50/60 px-2.5 text-xs text-zinc-700 tabular-nums inline-flex items-center justify-between gap-1.5 focus-within:border-zinc-400 transition-colors">
+                    <span
+                      className={`truncate ${targetCheck ? 'text-zinc-900 font-medium' : 'text-zinc-500'}`}
+                    >
+                      {targetCheck
+                        ? `${getCatalogCardName(targetCheck.target, lang)} ($${targetCheck.target.annualFee})`
+                        : issuerFilterMode === 'single'
                         ? en
                           ? `Select ${selectedIssuerDisplay} card (${groupedTargetOptions.totalCount} cards · family & hidden rules)…`
                           : `选择 ${selectedIssuerDisplay} 目标卡（共 ${groupedTargetOptions.totalCount} 张 · 测互斥与隐藏规则）…`
                         : en
                         ? 'Select U.S. Bank / WF / Barclays / Bilt / Discover card…'
                         : '选择 U.S. Bank / WF / Barclays / Bilt / Discover 目标卡…'}
-                    </option>
-                    {groupedTargetOptions.groups.map((grp) => (
-                      <optgroup key={grp.label} label={grp.label}>
-                        {grp.cards.map((c) => (
-                          <option key={c.id} value={c.id}>
-                            {getCatalogCardName(c, lang)} (${c.annualFee})
-                          </option>
-                        ))}
-                      </optgroup>
-                    ))}
-                  </select>
+                    </span>
+                    <ChevronDown className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                    <select
+                      aria-label={en ? 'Simulate new card eligibility' : '模拟申新卡排雷'}
+                      value={targetCardId}
+                      onChange={(e) => handleTargetCardChange(e.target.value)}
+                      className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                    >
+                      <option value="">
+                        {issuerFilterMode === 'single'
+                          ? en
+                            ? `Select ${selectedIssuerDisplay} card (${groupedTargetOptions.totalCount} cards · family & hidden rules)…`
+                            : `选择 ${selectedIssuerDisplay} 目标卡（共 ${groupedTargetOptions.totalCount} 张 · 测互斥与隐藏规则）…`
+                          : en
+                          ? 'Select U.S. Bank / WF / Barclays / Bilt / Discover card…'
+                          : '选择 U.S. Bank / WF / Barclays / Bilt / Discover 目标卡…'}
+                      </option>
+                      {groupedTargetOptions.groups.map((grp) => (
+                        <optgroup key={grp.label} label={grp.label}>
+                          {grp.cards.map((c) => (
+                            <option key={c.id} value={c.id}>
+                              {getCatalogCardName(c, lang)} (${c.annualFee})
+                            </option>
+                          ))}
+                        </optgroup>
+                      ))}
+                    </select>
+                  </div>
                   {targetCardId && (
                     <button
                       type="button"
@@ -1714,27 +1900,46 @@ export const App: React.FC = () => {
                     ))}
                   </div>
                 )}
+                {/* Mobile 1-line Bureau Pull Preview & Jump Link (<lg only) */}
+                <div className="lg:hidden mt-3 pt-2.5 border-t border-zinc-100 flex items-center justify-between gap-2 text-xs">
+                  <span className="text-zinc-500 truncate tabular-nums">
+                    {profile.state} · {selectedIssuerDisplay}{' '}
+                    {en ? 'Pull:' : '主力拉局：'}
+                    <span className="ml-1 font-semibold text-zinc-800">
+                      {bureauAdvice.primary.join(' / ')}
+                    </span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setMobileTab('fees')}
+                    className="shrink-0 font-medium text-zinc-800 active:opacity-70"
+                  >
+                    {en ? 'Recon & Freeze →' : '锁局与 Recon →'}
+                  </button>
+                </div>
               </div>
             </section>
 
             {/* CARD 2: State Credit Bureau & Freeze Reference */}
-            <section className={CARD_SURFACE}>
-              <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
-                <h2 className="text-sm font-semibold text-zinc-950">
+            <section
+              className={`${mobileTab === 'fees' ? 'block' : 'hidden'} lg:block ${CARD_SURFACE}`}
+            >
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
+                <h2 className="text-sm font-semibold text-zinc-950 shrink-0">
                   {en
                     ? `${profile.state} Credit Bureau Pulls & Freeze Guide`
                     : `${profile.state} 州信用局与锁局参考`}
                 </h2>
-                <div className="flex items-center gap-1 flex-wrap">
+                <div className="-mx-1 px-1 overflow-x-auto no-scrollbar flex items-center gap-1 flex-nowrap sm:flex-wrap sm:mx-0 sm:px-0">
                   {BUREAU_ISSUERS.map((b) => (
                     <button
                       key={b.id}
                       type="button"
                       onClick={() => handleSelectBureauPill(b.id)}
-                      className={`px-2 py-0.5 rounded-md text-xs transition-colors ${
+                      className={`shrink-0 px-2.5 py-1 sm:px-2 sm:py-0.5 rounded-md text-xs transition-colors ${
                         selectedBureauIssuer === b.id
                           ? 'bg-zinc-900 text-white font-medium'
-                          : 'text-zinc-500 hover:bg-zinc-100'
+                          : 'text-zinc-500 bg-zinc-50 sm:bg-transparent hover:bg-zinc-100'
                       }`}
                     >
                       {b.label}
@@ -1781,12 +1986,14 @@ export const App: React.FC = () => {
         {/* FULL-WIDTH BOTTOM BAR: Annual Fee & Downgrade Anti-Clawback Timeline */}
         <section
           ref={feeSectionRef}
-          className={`mt-5 bg-white border rounded-xl p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all ${
+          className={`${
+            mobileTab === 'fees' ? 'block' : 'hidden'
+          } lg:block mt-4 sm:mt-5 bg-white border rounded-xl p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all ${
             feeHighlight ? 'border-amber-300 ring-2 ring-amber-200/70' : 'border-zinc-200/80'
           }`}
         >
-          <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
-            <div className="flex items-center gap-2 flex-wrap">
+          <div className="flex items-start sm:items-center justify-between gap-2 mb-3">
+            <div className="flex flex-col sm:flex-row sm:items-center gap-0.5 sm:gap-2 min-w-0">
               <h2 className="text-sm font-semibold text-zinc-950">
                 {en ? 'Annual Fee & No-Fee Downgrade Calendar' : '年费与免年费降级日历'}
               </h2>
@@ -1804,7 +2011,7 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={handleExportIcs}
-                className="h-7 px-2.5 rounded-lg border border-zinc-200/80 hover:bg-zinc-50 text-xs font-medium text-zinc-700 inline-flex items-center gap-1 transition-colors"
+                className="shrink-0 h-7 px-2.5 rounded-lg border border-zinc-200/80 hover:bg-zinc-50 text-xs font-medium text-zinc-700 inline-flex items-center gap-1 transition-colors"
               >
                 <Calendar className="w-3.5 h-3.5 text-zinc-500" />
                 {en ? 'Export .ics' : '导出 .ics 日历'}
@@ -1828,40 +2035,67 @@ export const App: React.FC = () => {
                   return (
                     <div key={item.card.id} className="py-2.5 first:pt-0 last:pb-0">
                       <div className="grid grid-cols-1 md:grid-cols-12 md:items-center gap-1.5 md:gap-4">
-                        {/* Col 1-4: Issuer + Card Name + Fee */}
-                        <div className="md:col-span-4 flex items-center gap-1.5 min-w-0">
+                        {/* Col 1-4: Issuer + Card Name + Fee (+ Mobile Status Pill) */}
+                        <div className="md:col-span-4 flex items-center justify-between md:justify-start gap-2 min-w-0">
+                          <div className="flex items-center gap-1.5 min-w-0">
+                            <span
+                              className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium border ${
+                                ISSUER_BADGE_COLORS[item.card.issuer]
+                              }`}
+                            >
+                              {getIssuerLabel(item.card.issuer, lang)}
+                            </span>
+                            <span
+                              title={feeCardName}
+                              className="text-xs font-medium text-zinc-900 truncate min-w-0"
+                            >
+                              {feeCardName}
+                            </span>
+                            <span className="text-xs text-zinc-400 tabular-nums shrink-0">
+                              ${item.card.annualFee}
+                            </span>
+                          </div>
+
                           <span
-                            className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium border ${
-                              ISSUER_BADGE_COLORS[item.card.issuer]
+                            className={`md:hidden shrink-0 px-2 py-0.5 rounded-full text-[10px] font-medium tabular-nums ${
+                              inRefundWindow
+                                ? 'bg-amber-50 text-amber-700 border border-amber-200/80'
+                                : upcomingSoon
+                                ? 'bg-zinc-900 text-white'
+                                : 'bg-zinc-100 text-zinc-600'
                             }`}
                           >
-                            {getIssuerLabel(item.card.issuer, lang)}
-                          </span>
-                          <span
-                            title={feeCardName}
-                            className="text-xs font-medium text-zinc-900 truncate min-w-0"
-                          >
-                            {feeCardName}
-                          </span>
-                          <span className="text-xs text-zinc-400 tabular-nums shrink-0">
-                            ${item.card.annualFee}
+                            {inRefundWindow
+                              ? item.daysFromToday === 0
+                                ? en
+                                  ? 'Today · Refund'
+                                  : '今日 · 退费期'
+                                : en
+                                ? `+${Math.abs(item.daysFromToday)}d · Refund`
+                                : `满 ${Math.abs(item.daysFromToday)}天 · 退费`
+                              : en
+                              ? `In ${item.daysFromToday}d`
+                              : `${item.daysFromToday} 天后`}
                           </span>
                         </div>
 
-                        {/* Col 5-9: 365-day Safe Date & Free Downgrade Path */}
+                        {/* Col 5-9: 365-day Safe Date & Free Downgrade Path (Wraps cleanly on mobile so nothing truncates unreadably) */}
                         <div className="md:col-span-6 text-[11px] text-zinc-500 tabular-nums min-w-0">
-                          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
+                          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-x-2.5 gap-y-0.5">
                             <span className="shrink-0">
                               {en
                                 ? `365-Day Mark: ${item.anniversaryDate}`
                                 : `满365天：${item.anniversaryDate}`}
                             </span>
-                            <span className="truncate" title={feeDowngrade}>
-                              {en ? `· Downgrade: ${feeDowngrade}` : `· 降级：${feeDowngrade}`}
+                            <span
+                              className="whitespace-normal md:truncate leading-relaxed"
+                              title={feeDowngrade}
+                            >
+                              {en ? `Downgrade: ${feeDowngrade}` : `降级：${feeDowngrade}`}
                             </span>
                           </div>
                           {inRefundWindow && (
-                            <div className="mt-0.5 text-[11px] text-amber-700">
+                            <div className="mt-0.5 text-[11px] text-amber-700 leading-relaxed">
                               {en
                                 ? `Refund rule: ${item.refundRuleNote}`
                                 : `退费规则：${item.refundRuleNote}`}
@@ -1869,8 +2103,8 @@ export const App: React.FC = () => {
                           )}
                         </div>
 
-                        {/* Col 10-12: Countdown Status Pill */}
-                        <div className="md:col-span-2 flex md:justify-end">
+                        {/* Col 10-12: Desktop Countdown Status Pill */}
+                        <div className="hidden md:flex md:col-span-2 md:justify-end">
                           <span
                             className={`shrink-0 px-2 py-0.5 rounded-full text-[11px] font-medium tabular-nums ${
                               inRefundWindow
