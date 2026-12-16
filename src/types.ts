@@ -70,6 +70,8 @@ export interface UserCard {
   downgradeTo: string;
   closed?: boolean;
   closedDate?: string; // YYYY-MM-DD
+  /** True when imported from a credit report furnisher code (e.g. JPMCB CARD / AMEX) without exact product name */
+  unidentified?: boolean;
 }
 
 export interface ProfileData {

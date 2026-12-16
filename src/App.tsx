@@ -6,15 +6,19 @@ import {
   ChevronUp,
   ClipboardPaste,
   Clock,
+  Copy,
   Download,
+  FileText,
   Lock,
   MoreHorizontal,
   Pencil,
   Plus,
+  RotateCcw,
   Sparkles,
   Trash2,
   Upload,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   CARD_CATALOG,
@@ -52,8 +56,15 @@ import {
   inferIssuerFromName,
   isCardIn524,
   mergeImportedCards,
-  parseBulkPasteLines,
 } from './utils/ruleEngine';
+import {
+  encodeSyncCode,
+  formatReportImportSummary,
+  parseCreditReportText,
+  smartParseImportText,
+  upgradeUnidentifiedCard,
+} from './utils/creditReportParser';
+import { extractTextFromPdfFile } from './utils/pdfExtractor';
 
 const STORAGE_KEY = 'card_pilot_v1';
 const LANG_STORAGE_KEY = 'card_pilot_lang_v1';
@@ -76,6 +87,103 @@ const BIG_FIVE_ISSUERS = new Set<IssuerId>(['Chase', 'Amex', 'Citi', 'BoA', 'Cap
 
 const CARD_SURFACE =
   'bg-white border border-zinc-200/80 rounded-xl p-4 shadow-[0_1px_2px_rgba(0,0,0,0.03)]';
+
+type QuickPickGroupKey = 'Chase' | 'Amex' | 'Citi' | 'BoA' | 'Others';
+
+const POPULAR_QUICK_PICKS: Record<
+  QuickPickGroupKey,
+  { id: string; zh: string; en: string }[]
+> = {
+  Chase: [
+    { id: 'chase-csp', zh: 'CSP', en: 'CSP' },
+    { id: 'chase-csr', zh: 'CSR', en: 'CSR' },
+    { id: 'chase-cff', zh: 'CFF', en: 'CFF' },
+    { id: 'chase-cfu', zh: 'CFU', en: 'CFU' },
+    { id: 'chase-hyatt', zh: 'Hyatt 凯悦', en: 'Hyatt' },
+    { id: 'chase-ihg-premier', zh: 'IHG Premier', en: 'IHG Premier' },
+    { id: 'chase-marriott-boundless', zh: 'Boundless 万豪', en: 'Boundless' },
+    { id: 'chase-ritz', zh: 'Ritz 栗子', en: 'Ritz-Carlton' },
+    { id: 'chase-ua-explorer', zh: 'UA Explorer', en: 'UA Explorer' },
+    { id: 'chase-amazon', zh: 'Amazon Prime', en: 'Amazon Prime' },
+    { id: 'chase-cic', zh: 'CIC 商', en: 'Ink Cash (Biz)' },
+    { id: 'chase-ciu', zh: 'CIU 商', en: 'Ink Unlim (Biz)' },
+    { id: 'chase-cip', zh: 'CIP 商', en: 'Ink Pref (Biz)' },
+  ],
+  Amex: [
+    { id: 'amex-plat', zh: 'Plat 普白', en: 'Platinum' },
+    { id: 'amex-plat-schwab', zh: '嘉信白', en: 'Schwab Plat' },
+    { id: 'amex-plat-ms', zh: '大摩白', en: 'MS Plat' },
+    { id: 'amex-gold', zh: 'Gold 金卡', en: 'Gold' },
+    { id: 'amex-green', zh: 'Green 绿卡', en: 'Green' },
+    { id: 'amex-aspire', zh: 'Aspire 水钻', en: 'Hilton Aspire' },
+    { id: 'amex-surpass', zh: 'Surpass', en: 'Hilton Surpass' },
+    { id: 'amex-hilton', zh: 'Hilton 无年费', en: 'Hilton $0' },
+    { id: 'amex-brilliant', zh: '大聪明', en: 'Brilliant' },
+    { id: 'amex-bce', zh: 'BCE', en: 'BCE' },
+    { id: 'amex-delta-gold', zh: 'Delta Gold', en: 'Delta Gold' },
+    { id: 'amex-biz-plat', zh: '商白 Biz Plat', en: 'Biz Platinum' },
+    { id: 'amex-biz-gold', zh: '商金 Biz Gold', en: 'Biz Gold' },
+    { id: 'amex-bbp', zh: 'BBP 商', en: 'BBP (Biz)' },
+    { id: 'amex-marriott-biz', zh: '万豪商卡', en: 'Marriott Biz' },
+  ],
+  Citi: [
+    { id: 'citi-strata-premier', zh: 'Strata Premier', en: 'Strata Premier' },
+    { id: 'citi-strata-elite', zh: 'Strata Elite', en: 'Strata Elite' },
+    { id: 'citi-custom-cash', zh: 'Custom Cash', en: 'Custom Cash' },
+    { id: 'citi-double-cash', zh: 'Double Cash', en: 'Double Cash' },
+    { id: 'citi-aa-plat', zh: 'AA Platinum', en: 'AA Platinum' },
+    { id: 'citi-aa-mileup', zh: 'AA MileUp', en: 'AA MileUp' },
+    { id: 'citi-costco', zh: 'Costco', en: 'Costco Visa' },
+    { id: 'citi-aa-biz', zh: 'AA 商卡', en: 'AA Biz' },
+  ],
+  BoA: [
+    { id: 'boa-123', zh: 'BoA 123', en: 'BoA 123' },
+    { id: 'boa-pr', zh: 'Premium ($95)', en: 'Premium ($95)' },
+    { id: 'boa-pre', zh: 'PR Elite ($550)', en: 'PR Elite ($550)' },
+    { id: 'boa-tr', zh: 'Travel Rewards', en: 'Travel Rewards' },
+    { id: 'boa-atmos-ascent', zh: 'Atmos Ascent', en: 'Atmos Ascent' },
+    { id: 'boa-atmos-summit', zh: 'Atmos Summit', en: 'Atmos Summit' },
+    { id: 'boa-atmos-biz', zh: 'Atmos 商卡', en: 'Atmos Biz' },
+    { id: 'boa-biz-123', zh: 'BoA 123 商', en: 'Biz Cash 123' },
+  ],
+  Others: [
+    { id: 'c1-vx', zh: 'Venture X', en: 'Venture X' },
+    { id: 'c1-venture', zh: 'Venture ($95)', en: 'Venture ($95)' },
+    { id: 'c1-savor', zh: 'C1 Savor', en: 'C1 Savor' },
+    { id: 'bilt-blue', zh: 'Bilt Blue ($0)', en: 'Bilt Blue ($0)' },
+    { id: 'bilt-obsidian', zh: 'Bilt Obsidian', en: 'Bilt Obsidian' },
+    { id: 'bilt-palladium', zh: 'Bilt Palladium', en: 'Bilt Palladium' },
+    { id: 'usb-cash-plus', zh: 'USB Cash+', en: 'USB Cash+' },
+    { id: 'usb-connect', zh: 'USB Connect', en: 'USB Connect' },
+    { id: 'wf-autograph', zh: 'WF Autograph', en: 'WF Autograph' },
+    { id: 'discover-it', zh: 'Discover it', en: 'Discover it' },
+    { id: 'barclays-aviator-red', zh: 'Barclays 红飞', en: 'Aviator Red' },
+    { id: 'other-apple-card', zh: 'Apple Card', en: 'Apple Card' },
+  ],
+};
+
+const PHONE_LINK_SPLIT_RE = /(\b(?:1-)?8\d{2}-\d{3}-\d{4}\b)/g;
+const PHONE_LINK_TEST_RE = /^(?:1-)?8\d{2}-\d{3}-\d{4}$/;
+
+function renderWithPhoneLinks(text: string): React.ReactNode {
+  if (!/\b8\d{2}-\d{3}-\d{4}\b/.test(text)) return text;
+  const parts = text.split(PHONE_LINK_SPLIT_RE);
+  return parts.map((part, idx) => {
+    if (PHONE_LINK_TEST_RE.test(part)) {
+      const digits = part.replace(/^1-/, '').replace(/-/g, '');
+      return (
+        <a
+          key={idx}
+          href={`tel:+1${digits}`}
+          className="font-medium underline decoration-zinc-300 underline-offset-2 hover:text-zinc-950 hover:decoration-zinc-600 transition-colors tabular-nums"
+        >
+          {part}
+        </a>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
 
 /**
  * Uniform 18x18px (1:1 squircle) official vector brand app-icons
@@ -219,6 +327,7 @@ function createEmptyProfile(): ProfileData {
 
 function migrateProfileCards(cards: UserCard[]): UserCard[] {
   return cards.map((c) => {
+    if (c.unidentified && !c.catalogId) return c;
     const cat = c.catalogId
       ? CARD_CATALOG.find((x) => x.id === c.catalogId)
       : findCatalogCardByText(c.name);
@@ -358,6 +467,15 @@ export const App: React.FC = () => {
   });
 
   // Quick-add form state
+  const [quickPickOpen, setQuickPickOpen] = useState(false);
+  const [quickPickGroup, setQuickPickGroup] = useState<QuickPickGroupKey>('Chase');
+  const [quickIsAu, setQuickIsAu] = useState(false);
+  const [quickIsClosed, setQuickIsClosed] = useState(false);
+  const [lastQuickAdded, setLastQuickAdded] = useState<{
+    id: string;
+    zh: string;
+    en: string;
+  } | null>(null);
   const [query, setQuery] = useState('');
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [pickedCatalog, setPickedCatalog] = useState<CatalogCard | null>(null);
@@ -372,10 +490,19 @@ export const App: React.FC = () => {
   const [editFee, setEditFee] = useState('0');
   const [editKind, setEditKind] = useState<CardKind>('personal');
 
-  // Bulk paste drawer state
+  // Smart Import (PDF / Credit Report / Bulk Paste / Sync Code) drawer state
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
+  const [pdfParsing, setPdfParsing] = useState(false);
+  const [pdfDragActive, setPdfDragActive] = useState(false);
+  const [importNotice, setImportNotice] = useState<{
+    tone: 'ok' | 'warn';
+    zh: string;
+    en: string;
+  } | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const pdfInputRef = useRef<HTMLInputElement | null>(null);
+  const pasteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
   const walletMenuRef = useRef<HTMLDivElement | null>(null);
   const feeSectionRef = useRef<HTMLElement | null>(null);
@@ -557,16 +684,201 @@ export const App: React.FC = () => {
     updateProfile({
       cards: profile.cards.filter((c) => c.id !== id),
     });
+    if (lastQuickAdded?.id === id) {
+      setLastQuickAdded(null);
+    }
+  };
+
+  const handleUpgradeCardProduct = (cardId: string, catalogId: string) => {
+    const cat = CARD_CATALOG.find((c) => c.id === catalogId);
+    if (!cat) return;
+    updateProfile({
+      cards: profile.cards.map((c) => (c.id === cardId ? upgradeUnidentifiedCard(c, cat) : c)),
+    });
+  };
+
+  const handleQuickYearMonth = (targetYear: number, targetMonth: number) => {
+    const now = new Date();
+    const clampedMonth =
+      targetYear === now.getFullYear()
+        ? Math.min(targetMonth, now.getMonth() + 1)
+        : targetMonth;
+    const parts = openedDate.split('-').map(Number);
+    const curDay = parts[2] || 15;
+    const daysInTargetMonth = new Date(targetYear, clampedMonth, 0).getDate();
+    let day = Math.min(curDay, daysInTargetMonth);
+    if (targetYear === now.getFullYear() && clampedMonth === now.getMonth() + 1) {
+      day = Math.min(day, now.getDate());
+    }
+    setOpenedDate(
+      `${targetYear}-${String(clampedMonth).padStart(2, '0')}-${String(day).padStart(2, '0')}`
+    );
+  };
+
+  const handleQuickPickAdd = (catalogId: string, zhLabel: string, enLabel: string) => {
+    const cat = CARD_CATALOG.find((c) => c.id === catalogId);
+    if (!cat) return;
+    const resolvedKind: CardKind = quickIsAu ? 'au' : cat.kind;
+    const newCard: UserCard = {
+      id: crypto.randomUUID(),
+      catalogId: cat.id,
+      name: cat.name,
+      issuer: cat.issuer,
+      openedDate,
+      kind: resolvedKind,
+      annualFee: cat.annualFee,
+      amexSlot: cat.amexSlot,
+      reportsToPersonal: quickIsAu ? true : cat.reportsToPersonal,
+      downgradeTo: cat.downgradeTo,
+      closed: quickIsClosed,
+    };
+    const ym = openedDate.slice(0, 7);
+    updateProfile({ cards: [newCard, ...profile.cards] });
+    setLastQuickAdded({
+      id: newCard.id,
+      zh: `${zhLabel} (${ym})`,
+      en: `${enLabel} (${ym})`,
+    });
+  };
+
+  const showTransientNotice = (tone: 'ok' | 'warn', zhText: string, enText: string) => {
+    setImportNotice({ tone, zh: zhText, en: enText });
+  };
+
+  const handleCopySyncCode = () => {
+    const code = encodeSyncCode(store);
+    const onCopied = () => {
+      showTransientNotice(
+        'ok',
+        '已复制跨端同步码！可在系统 Safari 或电脑端点击「导入信报 / 粘贴」直接粘贴恢复 P1/P2 数据。',
+        'Sync code copied! Open "Import / Paste" in Safari or desktop and paste to restore P1 & P2.'
+      );
+    };
+
+    if (navigator.clipboard?.writeText) {
+      navigator.clipboard.writeText(code).then(onCopied).catch(() => {
+        const ta = document.createElement('textarea');
+        ta.value = code;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        document.body.removeChild(ta);
+        onCopied();
+      });
+    } else {
+      const ta = document.createElement('textarea');
+      ta.value = code;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      onCopied();
+    }
   };
 
   const handleBulkImport = () => {
-    const imported = parseBulkPasteLines(pasteText);
-    if (imported.length === 0) return;
+    const trimmed = pasteText.trim();
+    if (!trimmed) return;
+    const parsed = smartParseImportText(trimmed);
+
+    if (parsed.mode === 'sync') {
+      setStore({
+        ...parsed.store,
+        P1: { ...parsed.store.P1, cards: migrateProfileCards(parsed.store.P1.cards || []) },
+        P2: { ...parsed.store.P2, cards: migrateProfileCards(parsed.store.P2.cards || []) },
+      });
+      setPasteText('');
+      setPasteOpen(false);
+      setMobileTab('rules');
+      const totalRestored = parsed.store.P1.cards.length + parsed.store.P2.cards.length;
+      showTransientNotice(
+        'ok',
+        `已通过跨端同步码恢复数据（P1/P2 共 ${totalRestored} 张卡）。`,
+        `Restored wallet from sync code (${totalRestored} card${totalRestored === 1 ? '' : 's'} across P1/P2).`
+      );
+      return;
+    }
+
+    if (parsed.mode === 'credit_report') {
+      const wasEmpty = profile.cards.length === 0;
+      updateProfile({ cards: mergeImportedCards(profile.cards, parsed.result.cards) });
+      setPasteText('');
+      setPasteOpen(false);
+      if (parsed.result.unidentifiedCount > 0) {
+        setMobileTab('wallet');
+      } else if (wasEmpty) {
+        setMobileTab('rules');
+      }
+      showTransientNotice(
+        'ok',
+        formatReportImportSummary(parsed.result, 'zh'),
+        formatReportImportSummary(parsed.result, 'en')
+      );
+      return;
+    }
+
+    if (parsed.cards.length === 0) {
+      showTransientNotice(
+        'warn',
+        '未识别到有效的「卡名 + 开卡日期」、信报文本或同步码。',
+        'No recognizable card + open date lines or sync code found.'
+      );
+      return;
+    }
+
     const wasEmpty = profile.cards.length === 0;
-    updateProfile({ cards: mergeImportedCards(profile.cards, imported) });
+    updateProfile({ cards: mergeImportedCards(profile.cards, parsed.cards) });
     setPasteText('');
     setPasteOpen(false);
     if (wasEmpty) setMobileTab('rules');
+    showTransientNotice(
+      'ok',
+      `已识别并导入 ${parsed.cards.length} 张卡片。`,
+      `Imported ${parsed.cards.length} card${parsed.cards.length === 1 ? '' : 's'}.`
+    );
+  };
+
+  const processPdfFile = async (file: File) => {
+    setPdfParsing(true);
+    try {
+      const rawText = await extractTextFromPdfFile(file);
+      const res = parseCreditReportText(rawText);
+      if (res.cards.length === 0) {
+        showTransientNotice(
+          'warn',
+          '未在该 PDF 中识别到信用卡记录。请确认是三大局或 AnnualCreditReport 原生文字版 PDF（非纯图片扫描件）。',
+          'No credit card tradelines found in this PDF. Make sure it is an Experian / Equifax / TransUnion text PDF (not a scanned image).'
+        );
+        return;
+      }
+      updateProfile({ cards: mergeImportedCards(profile.cards, res.cards) });
+      setPasteOpen(false);
+      setMobileTab(res.unidentifiedCount > 0 ? 'wallet' : 'rules');
+      showTransientNotice(
+        'ok',
+        formatReportImportSummary(res, 'zh'),
+        formatReportImportSummary(res, 'en')
+      );
+    } catch {
+      showTransientNotice(
+        'warn',
+        '本地解析 PDF 失败（可能设有打开密码或文件损坏），请解除密码后重试或直接粘贴信报网页文字。',
+        'Could not read PDF locally (password-protected or corrupted). Try unlocking it or pasting Credit Karma text.'
+      );
+    } finally {
+      setPdfParsing(false);
+    }
+  };
+
+  const handlePdfInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    void processPdfFile(file);
   };
 
   const handleExportJson = () => {
@@ -909,15 +1221,15 @@ export const App: React.FC = () => {
               </select>
             </div>
 
-            {/* Paste & Backup (Export/Import tucked into Wallet ⋯ menu on <sm phones to prevent top-bar overflow) */}
+            {/* Import Report PDF / Paste & Backup */}
             <button
               type="button"
               onClick={() => setPasteOpen((v) => !v)}
-              title={en ? 'Bulk Paste' : '批量粘贴'}
+              title={en ? 'Import Credit Report PDF / Paste' : '导入信报 PDF / 批量粘贴'}
               className="h-8 px-2 sm:px-2.5 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-700 shadow-[0_1px_2px_rgba(0,0,0,0.02)] inline-flex items-center gap-1 transition-colors"
             >
               <ClipboardPaste className="w-3.5 h-3.5 text-zinc-500" />
-              <span className="hidden sm:inline">{en ? 'Bulk Paste' : '批量粘贴'}</span>
+              <span className="hidden sm:inline">{en ? 'Import / Paste' : '导入信报 / 粘贴'}</span>
             </button>
 
             <button
@@ -950,14 +1262,14 @@ export const App: React.FC = () => {
 
       {/* Main Content */}
       <main className="max-w-6xl mx-auto px-3.5 sm:px-4 py-4 sm:py-6 pb-10">
-        {/* Optional Slide-down Bulk Paste Box */}
+        {/* Slide-down Smart Import Drawer: 100% Local Credit Report PDF + Text/Credit Karma + Cross-Device Sync Code */}
         {pasteOpen && (
           <div className={`mb-5 ${CARD_SURFACE}`}>
-            <div className="flex items-center justify-between mb-2 gap-2">
-              <span className="text-xs font-medium text-zinc-700">
+            <div className="flex items-center justify-between mb-2.5 gap-2">
+              <span className="text-xs font-semibold text-zinc-800">
                 {en
-                  ? 'Paste spreadsheet or credit report lines ("Card Name + Open Date" per line; supports Credit Karma format, AU & closed tags)'
-                  : '粘贴表格或信报记录（每行含「卡名 + 开卡日期」，支持中英文日期、Credit Karma 格式及已关/副卡标记）'}
+                  ? 'Quick Import — Credit Report PDF · Credit Karma Copy · Spreadsheet · Sync Code'
+                  : '一键导入 — 信报 PDF 本地提取 · Credit Karma 全文 · 表格粘贴 · 跨端同步码'}
               </span>
               <button
                 type="button"
@@ -967,31 +1279,123 @@ export const App: React.FC = () => {
                 {en ? 'Hide' : '收起'}
               </button>
             </div>
+
+            {/* 100% Local Offline Credit Report PDF Dropzone */}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setPdfDragActive(true);
+              }}
+              onDragLeave={() => setPdfDragActive(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setPdfDragActive(false);
+                const dropped = e.dataTransfer.files?.[0];
+                if (dropped) void processPdfFile(dropped);
+              }}
+              onClick={() => !pdfParsing && pdfInputRef.current?.click()}
+              className={`mb-3 cursor-pointer rounded-lg border border-dashed px-3 py-2.5 transition-colors flex items-center justify-between gap-3 ${
+                pdfDragActive
+                  ? 'border-zinc-900 bg-zinc-100/80'
+                  : 'border-zinc-300 bg-zinc-50/75 hover:bg-zinc-100/70'
+              }`}
+            >
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-zinc-800 flex items-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5 text-zinc-600 shrink-0" />
+                  <span className="truncate">
+                    {pdfParsing
+                      ? en
+                        ? 'Parsing credit report PDF locally in browser…'
+                        : '正在浏览器本地内存解析信报 PDF…'
+                      : en
+                      ? 'Upload Credit Report PDF (Experian / Equifax / TransUnion / AnnualCreditReport)'
+                      : '点击或拖入信报 PDF（支持 Experian / Equifax / TransUnion / AnnualCreditReport）'}
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[11px] text-zinc-500 flex items-center gap-1">
+                  <Lock className="w-3 h-3 text-zinc-400 shrink-0" />
+                  <span>
+                    {en
+                      ? '100% offline in browser RAM — never uploaded. Auto-ignores account #s/limits & skips loans/HPs.'
+                      : '100% 浏览器本地离线解析，绝不上传服务器；自动丢弃卡号/额度并过滤房贷、车贷与 Hard Pull'}
+                  </span>
+                </div>
+              </div>
+              <span className="shrink-0 px-2.5 py-1 rounded-md bg-white border border-zinc-200/80 text-xs font-medium text-zinc-700 shadow-2xs">
+                {pdfParsing ? (en ? 'Parsing…' : '解析中…') : en ? 'Choose PDF' : '选择 PDF'}
+              </span>
+              <input
+                ref={pdfInputRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                onChange={handlePdfInputChange}
+                className="hidden"
+              />
+            </div>
+
             <textarea
+              ref={pasteTextareaRef}
               rows={4}
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
               placeholder={
                 en
-                  ? 'Examples:\nCSR\t2025-04-12\nAmex Business Platinum, Opened Oct 20, 2025\nChase Ritz-Carlton (closed) 2024-02-09'
-                  : '示例：\nCSR\t2025-04-12\nAmex Business Platinum, Opened Oct 20, 2025\n蓝宝石 2025年8月15日'
+                  ? 'Or paste here:\n• Credit Karma / Experian full-page text (Cmd+A / Select All → Copy)\n• Spreadsheet lines: CSR  2025-04-12  |  Amex Gold (AU) 2025-10-20\n• Cross-device Sync Code: CP1:...'
+                  : '或在此直接粘贴：\n• Credit Karma / 三大局网页信报全选复制文本（自动识别开卡日、已关与 AU 副卡）\n• 表格或文本行：CSR\t2025-04-12  |  蓝宝石 2025年8月15日\n• 跨端同步码：CP1:...'
               }
               className="w-full rounded-lg border border-zinc-200/80 p-2.5 text-xs font-mono tabular-nums focus:outline-none focus:border-zinc-400"
             />
-            <div className="mt-2 flex items-center justify-between gap-2">
-              <span className="text-xs text-zinc-400 tabular-nums">
-                {en
-                  ? 'Supports YYYY-MM-DD / MM/DD/YYYY / Apr 12, 2025, plus (AU) and (closed)'
-                  : '支持 YYYY-MM-DD / MM/DD/YYYY / Apr 12, 2025 / 2025年4月 及副卡 (AU)、已关 (closed)'}
-              </span>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="text-xs text-zinc-400 tabular-nums">
+                  {en
+                    ? 'Auto-detects Credit Reports, "Card + Date" lines & CP1: Sync Codes'
+                    : '自动识别信报全文、「卡名+日期」及 CP1: 跨端同步码'}
+                </span>
+                {store.P1.cards.length + store.P2.cards.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={handleCopySyncCode}
+                    className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-zinc-200/80 bg-zinc-50 hover:bg-zinc-100 text-[11px] font-medium text-zinc-700 transition-colors"
+                  >
+                    <Copy className="w-3 h-3 text-zinc-500" />
+                    {en ? 'Copy Sync Code' : '复制跨端同步码'}
+                  </button>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={handleBulkImport}
-                className="px-3 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-colors shrink-0"
+                disabled={!pasteText.trim()}
+                className="px-3 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 disabled:opacity-40 transition-colors shrink-0"
               >
                 {en ? 'Parse & Import' : '识别并导入'}
               </button>
             </div>
+          </div>
+        )}
+
+        {/* Import / Sync Feedback Notice */}
+        {importNotice && (
+          <div
+            className={`mb-4 flex items-center justify-between gap-2 px-3.5 py-2 rounded-xl border text-xs shadow-[0_1px_2px_rgba(0,0,0,0.02)] ${
+              importNotice.tone === 'warn'
+                ? 'border-amber-200/90 bg-amber-50/80 text-amber-900'
+                : 'border-emerald-200/90 bg-emerald-50/75 text-emerald-950'
+            }`}
+          >
+            <span className="leading-relaxed tabular-nums">
+              {en ? importNotice.en : importNotice.zh}
+            </span>
+            <button
+              type="button"
+              onClick={() => setImportNotice(null)}
+              aria-label={en ? 'Dismiss notice' : '关闭提示'}
+              className="shrink-0 p-1 rounded-md opacity-60 hover:opacity-100 transition-opacity"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
 
@@ -1159,10 +1563,7 @@ export const App: React.FC = () => {
                       )}
                     </button>
                   )}
-                  <div
-                    ref={walletMenuRef}
-                    className={`relative ${profile.cards.length === 0 ? 'sm:hidden' : ''}`}
-                  >
+                  <div ref={walletMenuRef} className="relative">
                     <button
                       type="button"
                       onClick={() => setWalletMenuOpen((v) => !v)}
@@ -1173,17 +1574,43 @@ export const App: React.FC = () => {
                       <MoreHorizontal className="w-4 h-4" />
                     </button>
                     {walletMenuOpen && (
-                      <div className="absolute right-0 z-20 mt-1 w-44 rounded-lg border border-zinc-200/80 bg-white shadow-md py-1 text-xs">
+                      <div className="absolute right-0 z-20 mt-1 w-48 rounded-lg border border-zinc-200/80 bg-white shadow-md py-1 text-xs">
                         <button
                           type="button"
                           onClick={() => {
                             setWalletMenuOpen(false);
                             setPasteOpen(true);
+                            window.setTimeout(() => pasteTextareaRef.current?.focus(), 60);
                           }}
-                          className="sm:hidden w-full px-3 py-2 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
+                          className="w-full px-3 py-2 sm:py-1.5 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
                         >
-                          <ClipboardPaste className="w-3.5 h-3.5 text-zinc-400" />
-                          {en ? 'Bulk Paste Import' : '批量粘贴导入'}
+                          <FileText className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          {en ? 'Import Report PDF / Paste' : '导入信报 PDF / 粘贴'}
+                        </button>
+                        {store.P1.cards.length + store.P2.cards.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setWalletMenuOpen(false);
+                              handleCopySyncCode();
+                            }}
+                            className="w-full px-3 py-2 sm:py-1.5 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
+                          >
+                            <Copy className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                            {en ? 'Copy Sync Code' : '复制跨端同步码'}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWalletMenuOpen(false);
+                            setPasteOpen(true);
+                            window.setTimeout(() => pasteTextareaRef.current?.focus(), 60);
+                          }}
+                          className="w-full px-3 py-2 sm:py-1.5 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
+                        >
+                          <ClipboardPaste className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                          {en ? 'Paste Sync Code' : '粘贴同步码恢复'}
                         </button>
                         <button
                           type="button"
@@ -1193,7 +1620,7 @@ export const App: React.FC = () => {
                           }}
                           className="sm:hidden w-full px-3 py-2 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
                         >
-                          <Download className="w-3.5 h-3.5 text-zinc-400" />
+                          <Download className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                           {en ? 'Export JSON Backup' : '导出 JSON 备份'}
                         </button>
                         <button
@@ -1204,7 +1631,7 @@ export const App: React.FC = () => {
                           }}
                           className="sm:hidden w-full px-3 py-2 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
                         >
-                          <Upload className="w-3.5 h-3.5 text-zinc-400" />
+                          <Upload className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                           {en ? 'Restore JSON Backup' : '恢复 JSON 备份'}
                         </button>
                         {profile.cards.length > 0 && (
@@ -1220,7 +1647,7 @@ export const App: React.FC = () => {
                                 setWalletFilter('all');
                               }
                             }}
-                            className="w-full px-3 py-2 sm:py-1.5 text-left text-rose-600 hover:bg-rose-50 transition-colors border-t border-zinc-100 sm:border-t-0"
+                            className="w-full px-3 py-2 sm:py-1.5 text-left text-rose-600 hover:bg-rose-50 transition-colors border-t border-zinc-100"
                           >
                             {en ? 'Clear Current Wallet' : '清空当前卡包'}
                           </button>
@@ -1233,129 +1660,322 @@ export const App: React.FC = () => {
 
               {/* Inline Quick-Add Form (Auto-open for new/empty wallets, toggleable when >= 3 cards) */}
               {isAddFormOpen && (
-                <form
-                  onSubmit={handleAddCard}
-                  className="shrink-0 space-y-2 pb-3 mb-2.5 border-b border-zinc-100"
-                >
-                  <div ref={searchBoxRef} className="relative">
-                    <input
-                      type="text"
-                      value={query}
-                      onFocus={() => setDropdownOpen(true)}
-                      onChange={(e) => {
-                        setQuery(e.target.value);
-                        setPickedCatalog(null);
-                        setDropdownOpen(true);
-                      }}
-                      placeholder={
-                        en
-                          ? 'Search card or alias (e.g. CSR / Aspire / Brilliant / Biz Plat / CIC)'
-                          : '搜简称或输入卡名（如 CSR / 水钻 / 大聪明 / 商白 / CIC）'
-                      }
-                      className="w-full h-9 sm:h-8 rounded-lg border border-zinc-200/80 px-2.5 text-xs focus:outline-none focus:border-zinc-400"
-                    />
-                    {dropdownOpen && suggestions.length > 0 && (
-                      <div className="absolute z-20 mt-1 w-full bg-white border border-zinc-200/80 rounded-lg shadow-md max-h-60 overflow-y-auto py-1">
-                        {suggestions.map((item) => (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => handleSelectCatalog(item)}
-                            className="w-full px-3 py-2 sm:py-1.5 text-left hover:bg-zinc-50 flex items-center justify-between gap-2 text-xs"
-                          >
-                            <span className="truncate font-medium text-zinc-800">
-                              {getCatalogCardName(item, lang)}
-                            </span>
-                            <span className="shrink-0 text-[11px] text-zinc-400 tabular-nums">
-                              {item.kind === 'business'
-                                ? en
-                                  ? 'Biz'
-                                  : '商卡'
-                                : en
-                                ? 'Personal'
-                                : '个人'}{' '}
-                              · ${item.annualFee}
-                            </span>
-                          </button>
-                        ))}
+                <div className="shrink-0 space-y-2 pb-3 mb-2.5 border-b border-zinc-100">
+                  <form onSubmit={handleAddCard} className="space-y-2">
+                    <div className="flex items-center gap-1.5">
+                      <div ref={searchBoxRef} className="relative flex-1 min-w-0">
+                        <input
+                          type="text"
+                          value={query}
+                          onFocus={() => setDropdownOpen(true)}
+                          onChange={(e) => {
+                            setQuery(e.target.value);
+                            setPickedCatalog(null);
+                            setDropdownOpen(true);
+                          }}
+                          placeholder={
+                            en
+                              ? 'Search card or alias (CSR / Aspire / Brilliant / CIC)'
+                              : '搜简称或输入卡名（如 CSR / 水钻 / 大聪明 / 商白）'
+                          }
+                          className="w-full h-9 sm:h-8 rounded-lg border border-zinc-200/80 px-2.5 text-xs focus:outline-none focus:border-zinc-400"
+                        />
+                        {dropdownOpen && suggestions.length > 0 && (
+                          <div className="absolute z-20 mt-1 w-full bg-white border border-zinc-200/80 rounded-lg shadow-md max-h-60 overflow-y-auto py-1">
+                            {suggestions.map((item) => (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => handleSelectCatalog(item)}
+                                className="w-full px-3 py-2 sm:py-1.5 text-left hover:bg-zinc-50 flex items-center justify-between gap-2 text-xs"
+                              >
+                                <span className="truncate font-medium text-zinc-800">
+                                  {getCatalogCardName(item, lang)}
+                                </span>
+                                <span className="shrink-0 text-[11px] text-zinc-400 tabular-nums">
+                                  {item.kind === 'business'
+                                    ? en
+                                      ? 'Biz'
+                                      : '商卡'
+                                    : en
+                                    ? 'Personal'
+                                    : '个人'}{' '}
+                                  · ${item.annualFee}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
                       </div>
-                    )}
-                  </div>
 
-                  <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
-                    <input
-                      type="date"
-                      value={openedDate}
-                      onChange={(e) => setOpenedDate(e.target.value)}
-                      className="h-9 sm:h-8 flex-1 min-w-[130px] sm:w-[124px] sm:flex-none shrink-0 rounded-lg border border-zinc-200/80 px-1.5 text-xs text-zinc-700 tabular-nums focus:outline-none focus:border-zinc-400"
-                    />
-
-                    <div className="relative h-9 sm:h-8 shrink-0 rounded-lg border border-zinc-200/80 bg-white px-2 text-xs text-zinc-700 inline-flex items-center gap-1 focus-within:border-zinc-400">
-                      <span>
-                        {kind === 'business'
-                          ? en
-                            ? 'Biz'
-                            : '商卡'
-                          : kind === 'au'
-                          ? en
-                            ? 'AU'
-                            : '副卡'
-                          : en
-                          ? 'Personal'
-                          : '个人'}
-                      </span>
-                      <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
-                      <select
-                        aria-label={en ? 'Card type' : '卡片类型'}
-                        value={kind}
-                        onChange={(e) => setKind(e.target.value as CardKind)}
-                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                      <button
+                        type="button"
+                        onClick={() => setQuickPickOpen((v) => !v)}
+                        className={`h-9 sm:h-8 px-2.5 shrink-0 rounded-lg border text-xs font-medium inline-flex items-center gap-1 transition-colors ${
+                          quickPickOpen
+                            ? 'border-zinc-900 bg-zinc-900 text-white'
+                            : 'border-zinc-200/80 bg-zinc-50 hover:bg-zinc-100 text-zinc-700'
+                        }`}
+                        title={
+                          en
+                            ? 'Zero-typing popular cards grid'
+                            : '免打字热门卡点选（适合手机快速录入）'
+                        }
                       >
-                        <option value="personal">{en ? 'Personal' : '个人'}</option>
-                        <option value="business">{en ? 'Biz' : '商卡'}</option>
-                        <option value="au">{en ? 'AU' : '副卡'}</option>
-                      </select>
+                        <Zap className="w-3.5 h-3.5 shrink-0" />
+                        <span>{en ? 'Quick Pick' : '热门点选'}</span>
+                      </button>
                     </div>
 
-                    <div className="flex items-center h-9 sm:h-8 shrink-0 rounded-lg border border-zinc-200/80 px-1.5 text-xs text-zinc-500 w-[76px] sm:w-[72px]">
-                      <span className="mr-0.5">$</span>
+                    <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5">
                       <input
-                        type="number"
-                        min={0}
-                        value={annualFee}
-                        onChange={(e) => setAnnualFee(e.target.value)}
-                        placeholder={en ? 'AF' : '年费'}
-                        title={en ? 'Annual Fee (USD)' : '年费 (美元)'}
-                        className="w-full text-zinc-800 tabular-nums focus:outline-none"
+                        type="date"
+                        value={openedDate}
+                        onChange={(e) => setOpenedDate(e.target.value)}
+                        className="h-9 sm:h-8 flex-1 min-w-[130px] sm:w-[124px] sm:flex-none shrink-0 rounded-lg border border-zinc-200/80 px-1.5 text-xs text-zinc-700 tabular-nums focus:outline-none focus:border-zinc-400"
                       />
-                    </div>
 
-                    {inferredCustomIssuer === 'Amex' && !pickedCatalog && (
                       <div className="relative h-9 sm:h-8 shrink-0 rounded-lg border border-zinc-200/80 bg-white px-2 text-xs text-zinc-700 inline-flex items-center gap-1 focus-within:border-zinc-400">
-                        <span>{amexSlot === 'charge' ? 'Charge' : en ? 'Credit' : '信用卡'}</span>
+                        <span>
+                          {kind === 'business'
+                            ? en
+                              ? 'Biz'
+                              : '商卡'
+                            : kind === 'au'
+                            ? en
+                              ? 'AU'
+                              : '副卡'
+                            : en
+                            ? 'Personal'
+                            : '个人'}
+                        </span>
                         <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
                         <select
-                          aria-label={en ? 'Amex slot type' : 'Amex 卡槽类型'}
-                          value={amexSlot}
-                          onChange={(e) => setAmexSlot(e.target.value as AmexSlotType)}
+                          aria-label={en ? 'Card type' : '卡片类型'}
+                          value={kind}
+                          onChange={(e) => setKind(e.target.value as CardKind)}
                           className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
                         >
-                          <option value="credit">{en ? 'Credit' : '信用卡'}</option>
-                          <option value="charge">Charge</option>
+                          <option value="personal">{en ? 'Personal' : '个人'}</option>
+                          <option value="business">{en ? 'Biz' : '商卡'}</option>
+                          <option value="au">{en ? 'AU' : '副卡'}</option>
                         </select>
                       </div>
-                    )}
 
-                    <button
-                      type="submit"
-                      disabled={!query.trim()}
-                      className="ml-auto h-9 sm:h-8 px-3 sm:px-2.5 shrink-0 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 disabled:opacity-40 inline-flex items-center justify-center gap-1 transition-colors"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      {en ? 'Add' : '添加'}
-                    </button>
-                  </div>
-                </form>
+                      <div className="flex items-center h-9 sm:h-8 shrink-0 rounded-lg border border-zinc-200/80 px-1.5 text-xs text-zinc-500 w-[76px] sm:w-[72px]">
+                        <span className="mr-0.5">$</span>
+                        <input
+                          type="number"
+                          min={0}
+                          value={annualFee}
+                          onChange={(e) => setAnnualFee(e.target.value)}
+                          placeholder={en ? 'AF' : '年费'}
+                          title={en ? 'Annual Fee (USD)' : '年费 (美元)'}
+                          className="w-full text-zinc-800 tabular-nums focus:outline-none"
+                        />
+                      </div>
+
+                      {inferredCustomIssuer === 'Amex' && !pickedCatalog && (
+                        <div className="relative h-9 sm:h-8 shrink-0 rounded-lg border border-zinc-200/80 bg-white px-2 text-xs text-zinc-700 inline-flex items-center gap-1 focus-within:border-zinc-400">
+                          <span>
+                            {amexSlot === 'charge' ? 'Charge' : en ? 'Credit' : '信用卡'}
+                          </span>
+                          <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
+                          <select
+                            aria-label={en ? 'Amex slot type' : 'Amex 卡槽类型'}
+                            value={amexSlot}
+                            onChange={(e) => setAmexSlot(e.target.value as AmexSlotType)}
+                            className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                          >
+                            <option value="credit">{en ? 'Credit' : '信用卡'}</option>
+                            <option value="charge">Charge</option>
+                          </select>
+                        </div>
+                      )}
+
+                      <button
+                        type="submit"
+                        disabled={!query.trim()}
+                        className="ml-auto h-9 sm:h-8 px-3 sm:px-2.5 shrink-0 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 disabled:opacity-40 inline-flex items-center justify-center gap-1 transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        {en ? 'Add' : '添加'}
+                      </button>
+                    </div>
+                  </form>
+
+                  {/* Zero-Typing Tap-to-Add Popular Cards Tray */}
+                  {quickPickOpen && (() => {
+                    const [selY, selM] = openedDate.split('-').map(Number);
+                    const curYear = today.getFullYear();
+                    const curMonth = today.getMonth() + 1;
+                    const yearChoices = [
+                      curYear,
+                      curYear - 1,
+                      curYear - 2,
+                      curYear - 3,
+                      curYear - 4,
+                    ];
+
+                    return (
+                      <div className="rounded-lg border border-zinc-200/80 bg-zinc-50/75 p-2.5 space-y-2">
+                        {/* Year & Status Quick Bar */}
+                        <div className="flex items-center justify-between gap-1.5 flex-wrap">
+                          <div className="flex items-center gap-1 flex-wrap">
+                            {yearChoices.map((yr) => (
+                              <button
+                                key={yr}
+                                type="button"
+                                onClick={() => handleQuickYearMonth(yr, selM || 1)}
+                                className={`px-2 py-0.5 rounded text-[11px] font-medium tabular-nums transition-colors ${
+                                  selY === yr
+                                    ? 'bg-zinc-900 text-white'
+                                    : 'bg-white border border-zinc-200/80 text-zinc-600 hover:bg-zinc-100'
+                                }`}
+                              >
+                                {yr}
+                              </button>
+                            ))}
+                          </div>
+                          <div className="flex items-center gap-1.5 text-[11px]">
+                            <button
+                              type="button"
+                              onClick={() => setQuickIsAu((v) => !v)}
+                              className={`px-1.5 py-0.5 rounded border transition-colors ${
+                                quickIsAu
+                                  ? 'border-amber-300 bg-amber-50 text-amber-800 font-medium'
+                                  : 'border-zinc-200/80 bg-white text-zinc-500'
+                              }`}
+                            >
+                              {en ? 'AU' : '副卡'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setQuickIsClosed((v) => !v)}
+                              className={`px-1.5 py-0.5 rounded border transition-colors ${
+                                quickIsClosed
+                                  ? 'border-zinc-400 bg-zinc-200/70 text-zinc-800 font-medium'
+                                  : 'border-zinc-200/80 bg-white text-zinc-500'
+                              }`}
+                            >
+                              {en ? 'Closed' : '已关'}
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* 1..12 Month Grid */}
+                        <div className="grid grid-cols-6 gap-1">
+                          {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((mo) => {
+                            const isFuture = selY === curYear && mo > curMonth;
+                            const active = selM === mo;
+                            const enMoNames = [
+                              'Jan',
+                              'Feb',
+                              'Mar',
+                              'Apr',
+                              'May',
+                              'Jun',
+                              'Jul',
+                              'Aug',
+                              'Sep',
+                              'Oct',
+                              'Nov',
+                              'Dec',
+                            ];
+                            return (
+                              <button
+                                key={mo}
+                                type="button"
+                                disabled={isFuture}
+                                onClick={() => handleQuickYearMonth(selY || curYear, mo)}
+                                className={`h-6 rounded text-[11px] tabular-nums transition-colors ${
+                                  active
+                                    ? 'bg-zinc-900 text-white font-medium'
+                                    : isFuture
+                                    ? 'bg-zinc-100/60 text-zinc-300 cursor-not-allowed'
+                                    : 'bg-white border border-zinc-200/70 text-zinc-600 hover:bg-zinc-100'
+                                }`}
+                              >
+                                {en ? enMoNames[mo - 1] : `${mo}月`}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Issuer Filter Tabs */}
+                        <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-0.5">
+                          {(
+                            [
+                              { id: 'Chase' as const, label: 'Chase' },
+                              { id: 'Amex' as const, label: 'Amex' },
+                              { id: 'Citi' as const, label: 'Citi' },
+                              { id: 'BoA' as const, label: 'BoA' },
+                              { id: 'Others' as const, label: en ? 'C1 / Others' : 'C1 / 其他' },
+                            ] as const
+                          ).map((tab) => (
+                            <button
+                              key={tab.id}
+                              type="button"
+                              onClick={() => setQuickPickGroup(tab.id)}
+                              className={`shrink-0 px-2 py-0.5 rounded-md text-[11px] font-medium transition-colors ${
+                                quickPickGroup === tab.id
+                                  ? 'bg-zinc-200/90 text-zinc-900'
+                                  : 'text-zinc-500 hover:text-zinc-800'
+                              }`}
+                            >
+                              {tab.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        {/* 1-Tap Card Chips */}
+                        <div className="flex flex-wrap gap-1.5">
+                          {POPULAR_QUICK_PICKS[quickPickGroup].map((item) => {
+                            const countInWallet = profile.cards.filter(
+                              (c) => c.catalogId === item.id
+                            ).length;
+                            const chipLabel = en ? item.en : item.zh;
+                            return (
+                              <button
+                                key={item.id}
+                                type="button"
+                                onClick={() => handleQuickPickAdd(item.id, item.zh, item.en)}
+                                className="px-2 py-1 rounded-md border border-zinc-200/90 bg-white hover:border-zinc-400 active:bg-zinc-100 text-[11px] font-medium text-zinc-800 inline-flex items-center gap-1 transition-all shadow-2xs"
+                              >
+                                <span>+ {chipLabel}</span>
+                                {countInWallet > 0 && (
+                                  <span className="px-1 rounded bg-zinc-100 text-[10px] text-zinc-500 tabular-nums">
+                                    {countInWallet}
+                                  </span>
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        {/* Last Quick-Added Feedback + 1-Tap Undo */}
+                        {lastQuickAdded && (
+                          <div className="pt-1 border-t border-zinc-200/60 flex items-center justify-between text-[11px] text-emerald-700 tabular-nums">
+                            <span>
+                              ✓{' '}
+                              {en
+                                ? `Added ${lastQuickAdded.en}`
+                                : `已添加 ${lastQuickAdded.zh}`}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCard(lastQuickAdded.id)}
+                              className="inline-flex items-center gap-0.5 text-zinc-500 hover:text-zinc-900 font-medium"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              {en ? 'Undo' : '撤销'}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
+                </div>
               )}
 
               {/* Filter Capsules (Only when >= 5 cards to stay ultra-clean) */}
@@ -1418,23 +2038,33 @@ export const App: React.FC = () => {
 
               {/* Card List */}
               {sortedCards.length === 0 ? (
-                <div className="py-8 text-center">
+                <div className="py-7 text-center">
                   <p className="text-xs text-zinc-400 mb-3">
                     {en
-                      ? 'Add your cards to check 5/24, family rules, state bureau pulls & downgrade windows'
-                      : '添加你的信用卡，自动测算 5/24、家族互斥、各州锁局与退年费窗口'}
+                      ? 'Add your cards or import a Credit Report PDF locally to check 5/24, family rules & fee windows'
+                      : '导入信报 PDF / 点选热门卡，自动测算 5/24、家族互斥、各州锁局与退年费窗口'}
                   </p>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      updateProfile({ cards: buildSampleCards(today) });
-                      setMobileTab('rules');
-                    }}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50 hover:bg-zinc-100 text-xs font-medium text-zinc-700 transition-colors"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-zinc-500" />
-                    {en ? 'Load Sample Wallet' : '载入示例卡包看效果'}
-                  </button>
+                  <div className="flex items-center justify-center gap-2 flex-wrap">
+                    <button
+                      type="button"
+                      onClick={() => setPasteOpen(true)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-xs font-medium text-white transition-colors"
+                    >
+                      <FileText className="w-3.5 h-3.5" />
+                      {en ? 'Import Report PDF / Paste' : '导入信报 PDF / 粘贴'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        updateProfile({ cards: buildSampleCards(today) });
+                        setMobileTab('rules');
+                      }}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 sm:py-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50 hover:bg-zinc-100 text-xs font-medium text-zinc-700 transition-colors"
+                    >
+                      <Sparkles className="w-3.5 h-3.5 text-zinc-500" />
+                      {en ? 'Sample Wallet' : '载入示例看效果'}
+                    </button>
+                  </div>
                 </div>
               ) : filteredCards.length === 0 ? (
                 <div className="py-8 text-center text-xs text-zinc-400">
@@ -1523,6 +2153,54 @@ export const App: React.FC = () => {
                                       : `· 占 5/24 (${dropStr} 出)`}
                                   </span>
                                 )}
+                                {card.unidentified && !card.catalogId && (() => {
+                                  const issuerCandidates =
+                                    card.issuer !== 'Other'
+                                      ? CARD_CATALOG.filter((c) => c.issuer === card.issuer).sort(
+                                          (a, b) => {
+                                            if (card.issuer === 'Amex' && card.amexSlot) {
+                                              const aMatch = a.amexSlot === card.amexSlot ? 0 : 1;
+                                              const bMatch = b.amexSlot === card.amexSlot ? 0 : 1;
+                                              if (aMatch !== bMatch) return aMatch - bMatch;
+                                            }
+                                            return 0;
+                                          }
+                                        )
+                                      : [
+                                          ...CARD_CATALOG.filter((c) => c.issuer === 'Other'),
+                                          ...CARD_CATALOG.filter((c) => c.issuer !== 'Other'),
+                                        ];
+
+                                  return (
+                                    <span className="relative inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-amber-200/90 bg-amber-50 text-amber-800 text-[10px] font-medium hover:bg-amber-100/80 transition-colors">
+                                      <span>{en ? 'Pick Card' : '选具体卡种'}</span>
+                                      <ChevronDown className="w-2.5 h-2.5 shrink-0" />
+                                      <select
+                                        aria-label={
+                                          en ? 'Select exact card product' : '补选该笔信报记录的具体卡种'
+                                        }
+                                        value=""
+                                        onChange={(e) => {
+                                          if (e.target.value) {
+                                            handleUpgradeCardProduct(card.id, e.target.value);
+                                          }
+                                        }}
+                                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer"
+                                      >
+                                        <option value="">
+                                          {en
+                                            ? `Select exact ${getIssuerLabel(card.issuer, 'en')} card…`
+                                            : `选择具体 ${getIssuerLabel(card.issuer, 'zh')} 卡种（补全年费与家族互斥）…`}
+                                        </option>
+                                        {issuerCandidates.map((cand) => (
+                                          <option key={cand.id} value={cand.id}>
+                                            {getCatalogCardName(cand, lang)} (${cand.annualFee})
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </span>
+                                  );
+                                })()}
                               </div>
                             )}
                           </div>
@@ -1799,7 +2477,7 @@ export const App: React.FC = () => {
                               : 'text-zinc-500'
                           }`}
                         >
-                          · {al.text}
+                          · {renderWithPhoneLinks(al.text)}
                         </div>
                       ))}
                     </div>
@@ -1895,7 +2573,7 @@ export const App: React.FC = () => {
                     </div>
                     {targetCheck.messages.map((m, idx) => (
                       <div key={idx} className="text-zinc-700 leading-relaxed pl-3">
-                        · {m.text}
+                        · {renderWithPhoneLinks(m.text)}
                       </div>
                     ))}
                   </div>
@@ -1974,10 +2652,10 @@ export const App: React.FC = () => {
               </div>
 
               <p className="text-xs text-zinc-600 leading-relaxed tabular-nums">
-                {bureauAdvice.tip}
+                {renderWithPhoneLinks(bureauAdvice.tip)}
               </p>
               <p className="mt-1.5 pt-1.5 border-t border-zinc-100 text-xs text-zinc-500 leading-relaxed tabular-nums">
-                {bureauAdvice.recon}
+                {renderWithPhoneLinks(bureauAdvice.recon)}
               </p>
             </section>
           </div>

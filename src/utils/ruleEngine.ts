@@ -2,6 +2,7 @@ import {
   CARD_CATALOG,
   getCatalogCardDowngrade,
   getCatalogCardName,
+  getIssuerLabel,
 } from '../data/cardCatalog';
 import { isChaseMostlyExOnly } from '../data/stateBureauData';
 import type {
@@ -126,6 +127,7 @@ export function matchCatalogForUserCard(card: UserCard): CatalogCard | undefined
     const byId = CARD_CATALOG.find((c) => c.id === card.catalogId);
     if (byId) return byId;
   }
+  if (card.unidentified) return undefined;
   return findCatalogCardByText(card.name);
 }
 
@@ -155,6 +157,19 @@ function sanitizeCustomCardFragmentEn(fragment: string): string {
 }
 
 export function getUserCardDisplayName(card: UserCard, lang: Language = 'zh'): string {
+  if (card.unidentified && !card.catalogId) {
+    if (card.issuer === 'Other' && card.name && !/[\u4e00-\u9fff]/.test(card.name)) {
+      return lang === 'en' ? `${card.name} (Credit Report)` : `${card.name} (信报导入)`;
+    }
+    if (card.issuer === 'Amex' && card.amexSlot === 'charge') {
+      return lang === 'en' ? 'Amex Charge Card (Credit Report)' : 'Amex 签账卡 (信报导入)';
+    }
+    const issuerLabel = getIssuerLabel(card.issuer, lang);
+    return lang === 'en'
+      ? `${issuerLabel} Credit Card (Credit Report)`
+      : `${issuerLabel} 信用卡 (信报导入)`;
+  }
+
   if (lang === 'zh') return card.name;
 
   const cat = matchCatalogForUserCard(card);
@@ -2421,15 +2436,63 @@ function buildUserCardFromNameAndDate(
 
 export function mergeImportedCards(existing: UserCard[], incoming: UserCard[]): UserCard[] {
   const result = existing.map((c) => ({ ...c }));
+  const claimedUnidentifiedMatch = new Set<number>();
 
   for (const inc of incoming) {
-    const matchIdx = result.findIndex(
+    let matchIdx = result.findIndex(
       (ex) =>
         ex.openedDate === inc.openedDate &&
         ((ex.catalogId && inc.catalogId && ex.catalogId === inc.catalogId) ||
           ex.name.toLowerCase() === inc.name.toLowerCase()) &&
         ex.annualFee === inc.annualFee
     );
+
+    // If incoming is a generic credit-report tradeline, avoid duplicating an already-named card from the same issuer & open date/month
+    if (matchIdx < 0 && inc.unidentified && !inc.catalogId) {
+      const incMonth = inc.openedDate.slice(0, 7);
+      const incIsFirstOfMonth = inc.openedDate.endsWith('-01');
+      matchIdx = result.findIndex(
+        (ex, idx) =>
+          !claimedUnidentifiedMatch.has(idx) &&
+          ex.issuer === inc.issuer &&
+          (ex.openedDate === inc.openedDate ||
+            (incIsFirstOfMonth && ex.openedDate.slice(0, 7) === incMonth)) &&
+          (ex.kind === inc.kind || (ex.kind === 'personal' && inc.kind === 'personal'))
+      );
+      if (matchIdx >= 0) {
+        claimedUnidentifiedMatch.add(matchIdx);
+        result[matchIdx] = {
+          ...result[matchIdx],
+          closed: Boolean(result[matchIdx].closed || inc.closed),
+          closedDate: inc.closedDate ?? result[matchIdx].closedDate,
+        };
+        continue;
+      }
+    }
+
+    // Conversely, if existing has a generic unidentified tradeline and incoming has the specific named card on the same date, upgrade it
+    if (matchIdx < 0 && !inc.unidentified && inc.catalogId) {
+      matchIdx = result.findIndex(
+        (ex, idx) =>
+          !claimedUnidentifiedMatch.has(idx) &&
+          Boolean(ex.unidentified) &&
+          !ex.catalogId &&
+          ex.issuer === inc.issuer &&
+          (ex.openedDate === inc.openedDate ||
+            (ex.openedDate.endsWith('-01') &&
+              ex.openedDate.slice(0, 7) === inc.openedDate.slice(0, 7)))
+      );
+      if (matchIdx >= 0) {
+        claimedUnidentifiedMatch.add(matchIdx);
+        result[matchIdx] = {
+          ...inc,
+          id: result[matchIdx].id,
+          closed: Boolean(result[matchIdx].closed || inc.closed),
+          closedDate: inc.closedDate ?? result[matchIdx].closedDate,
+        };
+        continue;
+      }
+    }
 
     if (matchIdx >= 0) {
       result[matchIdx] = {
