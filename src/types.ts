@@ -74,11 +74,29 @@ export interface UserCard {
   unidentified?: boolean;
 }
 
+export interface HardPullRecord {
+  id: string;
+  date: string; // YYYY-MM-DD
+  bureau: Bureau;
+  /** Matched issuer when recognizable (e.g. 'Citi' feeds 1/8 · 2/65 · Biz 1/95 even for unapproved apps) */
+  issuer?: IssuerId;
+  kind?: 'personal' | 'business';
+  /** Raw creditor / inquiry label (e.g. 'CITI CARDS CBNA', 'JPMCB CARD') */
+  label?: string;
+  fromReport?: boolean;
+}
+
 export interface ProfileData {
   state: string;
   hasBoaRelationship: boolean;
   excludeAuFrom524: boolean;
   cards: UserCard[];
+  /** Optional single 6-month total HP count when user doesn't distinguish EX/EQ/TU */
+  manualHpTotal6m?: number;
+  /** Optional manual 6-month HP count override per bureau (when user splits by EX/EQ/TU) */
+  manualHp6m?: Partial<Record<Bureau, number>>;
+  /** Optional dated Hard Pull / unapproved Application records (auto-ages with Simulation Date & feeds Citi 1/8 · 2/65) */
+  hardPulls?: HardPullRecord[];
 }
 
 export interface AppStorage {
@@ -93,6 +111,8 @@ export interface IssuerRuleMetric {
   label: string;
   value: string;
   status?: RuleStatus;
+  /** True for the interactive Hard Pull metric chip in Citi / U.S. Bank panels */
+  isHpMetric?: boolean;
 }
 
 export interface IssuerRuleSummary {

@@ -2,8 +2,10 @@ import { CARD_CATALOG, getIssuerLabel } from '../data/cardCatalog';
 import type {
   AmexSlotType,
   AppStorage,
+  Bureau,
   CardKind,
   CatalogCard,
+  HardPullRecord,
   IssuerId,
   Language,
   ProfileData,
@@ -18,6 +20,8 @@ import {
 
 export interface CreditReportParseResult {
   cards: UserCard[];
+  hardPulls: HardPullRecord[];
+  detectedBureau: Bureau | '';
   skippedNonCardCount: number;
   skippedInquiryCount: number;
   unidentifiedCount: number;
@@ -384,7 +388,7 @@ const GENERIC_FURNISHER_RULES: {
     label: 'Amex',
   },
   {
-    pattern: /^(?:citicards?(?:\s+cbna)?|citi\s+cards?)$/i,
+    pattern: /^(?:citi\s*cards?(?:\s+cbna)?)$/i,
     issuer: 'Citi',
     cardOnly: true,
     label: 'Citi',
@@ -579,7 +583,43 @@ function matchGenericFurnisher(title: string): FurnisherMatch | null {
   return null;
 }
 
-// Note: Personal Information / Addresses / Employers are intentionally NOT placed in EXCLUDED_SECTION_RE
+const SOFT_INQUIRY_SECTION_RE =
+  /^(?:\d+[.)]\s*)?(?:soft\s+inquiries|account\s+review\s+inquiries|promotional\s+inquiries|inquiries\s+shared\s+only\s+with\s+you|requests\s+viewed\s+only\s+by\s+you)(?:\s+\d+|\s*\([^)]+\))?$/i;
+
+const HARD_INQUIRY_SECTION_RE =
+  /^(?:\d+[.)]\s*)?(?:hard\s+inquiries|regular\s+inquiries|inquiries\s+shared\s+with\s+others|inquiries\s+that\s+may\s+impact(?:\s+your\s+credit\s+rating)?|requests\s+for\s+your\s+credit\s+history|requests\s+viewed\s+by\s+others|credit\s+inquiries(?:\s+to\s+the\s+file)?|inquiries)(?:\s+\d+|\s*\([^)]+\))?$/i;
+
+const INQUIRY_NOISE_TOKEN_RE =
+  /^(?:whose|company|business\s+type\b.*|inquiry\s+date|bureau|this\s+inquiry\b.*|record\s+until\b.*|permissible\s+purpose\b.*|finance|misc|miscellaneous|collections?|bank|banking|auto|automotive|mortgage|retail|utility|utilities|insurance|personal|credit\s+card|[bjacspmxitu]|(?:xp|ex|tu|ef|eq))$/i;
+
+function inferDefaultBureauFromText(rawText: string): Bureau {
+  const head = rawText.slice(0, 4000).toLowerCase();
+  const exScore = (head.match(/\bexperian\b/g) ?? []).length;
+  const eqScore = (head.match(/\bequifax\b/g) ?? []).length;
+  const tuScore = (head.match(/\btrans\s*union\b/g) ?? []).length;
+  if (eqScore > exScore && eqScore >= tuScore) return 'EQ';
+  if (tuScore > exScore && tuScore > eqScore) return 'TU';
+  return 'EX';
+}
+
+function matchIssuerForInquiry(creditorLabel: string): IssuerId | undefined {
+  const clean = creditorLabel.trim();
+  if (!clean) return undefined;
+  const furn = matchGenericFurnisher(clean);
+  if (furn && furn.issuer !== 'Other') return furn.issuer;
+  const lower = clean.toLowerCase();
+  if (/\bjpmcb\b|\bchase\b/.test(lower)) return 'Chase';
+  if (/\bamex\b|american\s+express/.test(lower)) return 'Amex';
+  if (/\bciti(?:cards?|\s+cards?|bank|corp)?\b|\bcbna\b/.test(lower)) return 'Citi';
+  if (/\bbk\s+of\s+amer|\bbank\s+of\s+amer|\bbankamerica\b|\bfia\s+card\b/.test(lower)) return 'BoA';
+  if (/\bcap(?:ital)?\s*(?:one|1)\b/.test(lower)) return 'CapitalOne';
+  if (/\bu\.?\s*s\.?\s*b(?:an)?k\b|\belan\s+fin/.test(lower)) return 'USBank';
+  if (/\bwfbna\b|\bwells\s+fargo\b/.test(lower)) return 'WellsFargo';
+  if (/\bbarclays?\b|\bbrclys/.test(lower)) return 'Barclays';
+  if (/\bdiscover\b|\bdfs\s+serv/.test(lower)) return 'Discover';
+  if (/\bbilt\b|\bcardless\b/.test(lower)) return 'Bilt';
+  return undefined;
+}
 // because Experian AnnualCreditReport PDFs start with "Personal information" and transition via "Account info" —
 // personal address lines lack Date Opened + Revolving Account Type so they never produce false cards.
 const EXCLUDED_SECTION_RE =
@@ -672,17 +712,43 @@ function parseRepoTokens(line: string): ('EX' | 'EQ' | 'TU')[] {
 export function parseCreditReportText(rawText: string): CreditReportParseResult {
   const lines = normalizeReportLines(rawText);
   const blocks: RawTradelineBlock[] = [];
+  const defaultReportBureau = inferDefaultBureauFromText(rawText);
 
   let inExcludedSection = false;
   let inInquirySection = false;
+  let inHardInquirySection = false;
   let inSummarySection = false;
   let sectionHint: 'account' | 'non_card' | 'closed_section' = 'account';
   let currentBureau: 'EX' | 'EQ' | 'TU' | '' = '';
+  let firstDetectedBureau: 'EX' | 'EQ' | 'TU' | '' = '';
   let current: RawTradelineBlock | null = null;
   let currentHasOpenedDate = false;
   let currentSawOpenedField = false;
   let currentHasAcctNum = false;
   let skippedInquiryCount = 0;
+
+  const parsedHardPulls: HardPullRecord[] = [];
+  const seenHpKeys = new Set<string>();
+  let pendingInqCreditors: string[] = [];
+  let lastInqCreditor = '';
+
+  const pushHardPull = (rawCreditor: string, ymd: string, explicitBureau?: Bureau) => {
+    const cleanLabel = normalizeHeaderTitle(rawCreditor).cleanTitle.trim();
+    const bureau: Bureau = explicitBureau || currentBureau || defaultReportBureau;
+    const issuer = matchIssuerForInquiry(cleanLabel);
+    const partyKey = (issuer ?? (cleanLabel || 'unknown')).toLowerCase().replace(/[^a-z0-9]+/g, '');
+    const dedupeKey = `${bureau}|${ymd}|${partyKey}`;
+    if (seenHpKeys.has(dedupeKey)) return;
+    seenHpKeys.add(dedupeKey);
+    parsedHardPulls.push({
+      id: crypto.randomUUID(),
+      date: ymd,
+      bureau,
+      ...(issuer ? { issuer } : {}),
+      ...(cleanLabel ? { label: cleanLabel } : {}),
+      fromReport: true,
+    });
+  };
 
   const flushCurrent = () => {
     if (current && (current.header || current.lines.length > 0)) {
@@ -724,14 +790,17 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
     // Bureau section detection for 3-bureau combined reports
     if (/^experian(?:\s+credit\s+report)?$/i.test(line)) {
       currentBureau = 'EX';
+      if (!firstDetectedBureau) firstDetectedBureau = 'EX';
       continue;
     }
     if (/^equifax(?:\s+credit\s+report)?$/i.test(line)) {
       currentBureau = 'EQ';
+      if (!firstDetectedBureau) firstDetectedBureau = 'EQ';
       continue;
     }
     if (/^transunion(?:\s+credit\s+report)?$/i.test(line)) {
       currentBureau = 'TU';
+      if (!firstDetectedBureau) firstDetectedBureau = 'TU';
       continue;
     }
 
@@ -740,20 +809,35 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       flushCurrent();
       inSummarySection = true;
       inInquirySection = false;
+      inHardInquirySection = false;
+      pendingInqCreditors = [];
       continue;
     }
-    if (EXCLUDED_SECTION_RE.test(line)) {
+    if (
+      EXCLUDED_SECTION_RE.test(line) &&
+      !(
+        inInquirySection &&
+        /^collections?$/i.test(line) &&
+        i + 1 < lines.length &&
+        /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(lines[i + 1])
+      )
+    ) {
       flushCurrent();
       inExcludedSection = true;
       inSummarySection = false;
       inInquirySection = /\b(?:inquiries|requests\s+(?:for|viewed))\b/i.test(line);
+      inHardInquirySection = HARD_INQUIRY_SECTION_RE.test(line) && !SOFT_INQUIRY_SECTION_RE.test(line);
+      pendingInqCreditors = [];
+      lastInqCreditor = '';
       continue;
     }
     if (NON_CARD_SECTION_RE.test(line)) {
       flushCurrent();
       inExcludedSection = false;
       inInquirySection = false;
+      inHardInquirySection = false;
       inSummarySection = false;
+      pendingInqCreditors = [];
       sectionHint = 'non_card';
       continue;
     }
@@ -761,7 +845,9 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       flushCurrent();
       inExcludedSection = false;
       inInquirySection = false;
+      inHardInquirySection = false;
       inSummarySection = false;
+      pendingInqCreditors = [];
       sectionHint = /^(?:\d+[.)]\s*)?closed\s+accounts?/i.test(line) ? 'closed_section' : 'account';
       continue;
     }
@@ -771,7 +857,9 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       flushCurrent();
       inExcludedSection = false;
       inInquirySection = false;
+      inHardInquirySection = false;
       inSummarySection = false;
+      pendingInqCreditors = [];
       continue;
     }
 
@@ -780,7 +868,9 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       flushCurrent();
       inExcludedSection = false;
       inInquirySection = false;
+      inHardInquirySection = false;
       inSummarySection = false;
+      pendingInqCreditors = [];
       current = {
         header: '',
         inlineMaskedAcct: '',
@@ -794,7 +884,11 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
     }
 
     if (inExcludedSection) {
-      const inqMatches = line.match(/\b(?:date\s+of\s+(?:inquiry|request)|inquiry\s+date|inquired\s+on)\b/gi);
+      const inqMatches = !/^inquiry\s+date$/i.test(line)
+        ? line.match(
+            /\b(?:date\s+of\s+(?:inquiry|request)|inquiry\s+date|requested\s+on|inquired\s+on)\b/gi
+          )
+        : null;
       if (inqMatches) {
         skippedInquiryCount += inqMatches.length;
       } else if (
@@ -803,6 +897,91 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
         parseFlexibleDate(line)
       ) {
         skippedInquiryCount++;
+      }
+
+      if (inHardInquirySection) {
+        // Case A: Single-line "JPMCB CARD   Date of Inquiry: 10/02/2025" or "JPMCB CARD   Inquired on 10/02/2025"
+        const inlineInq = line.match(
+          /^(.+?)\s+(?:date\s+of\s+(?:inquiry|request)|inquiry\s+date|requested\s+on|inquired\s+on)\s*:?\s+(.+)$/i
+        );
+        if (inlineInq && !/^(?:account|creditor|subscriber|company)\b/i.test(inlineInq[1].trim()) && inlineInq[1].trim().length >= 2) {
+          const dt = parseFlexibleDate(inlineInq[2]);
+          if (dt) {
+            pushHardPull(inlineInq[1], dt);
+            continue;
+          }
+        }
+
+        // Case B: Prefix inquiry date line (1-column or 3-column FIFO queue: "Inquired on Nov 4, 2026" / "Date of inquiry: Oct 02, 2025")
+        const prefixInq = line.match(
+          /^(?:date\s+of\s+(?:inquiry|request)|inquiry\s+date|requested\s+on|inquired\s+on)\s*:?\s*(.*)$/i
+        );
+        if (prefixInq) {
+          let dt = parseFlexibleDate(prefixInq[1]);
+          if (!dt) {
+            // Look ahead 1–2 lines if right-margin sidebar prose occupied prefixInq[1] (e.g. experian_chfa.pdf)
+            for (let look = 1; look <= 2 && i + look < lines.length; look++) {
+              const cand = lines[i + look];
+              if (/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(cand) || /^[A-Z][a-z]{2}\s+\d{1,2},?\s+\d{4}$/.test(cand)) {
+                dt = parseFlexibleDate(cand);
+                if (dt) break;
+              }
+            }
+          }
+          if (dt) {
+            const cred = pendingInqCreditors.shift() ?? lastInqCreditor;
+            if (cred) lastInqCreditor = cred;
+            pushHardPull(cred, dt);
+          }
+          continue;
+        }
+
+        // Case C: Tri-Merge tabular inquiry date line ("07/09/24" optionally followed by "XP" / "TU" / "EF")
+        if (/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(line)) {
+          const dt = parseFlexibleDate(line);
+          if (dt) {
+            const nextRepo = i + 1 < lines.length ? parseRepoTokens(lines[i + 1]) : [];
+            const explicitBur = nextRepo.length === 1 ? nextRepo[0] : undefined;
+            const cred = pendingInqCreditors.shift() ?? lastInqCreditor;
+            if (cred) lastInqCreditor = cred;
+            pushHardPull(cred, dt, explicitBur);
+            continue;
+          }
+        }
+
+        // Case D: Explicit or standalone Inquiry Creditor Name (pushed onto FIFO queue to support 3-column Experian grids!)
+        const explicitInqCred =
+          /^(?:account\s+name|creditor(?:\s+name)?|subscriber|company|lender)\s*(?::|\s+\S)/i.test(line) ||
+          /^(?:account\s+name|creditor(?:\s+name)?|subscriber|company)\s*:?\s*$/i.test(line);
+
+        if (explicitInqCred) {
+          let src = line;
+          if (/^(?:account\s+name|creditor(?:\s+name)?|subscriber|company)\s*:?\s*$/i.test(line) && i + 1 < lines.length) {
+            if (!FIELD_LINE_PREFIX_RE.test(lines[i + 1]) && !INQUIRY_NOISE_TOKEN_RE.test(lines[i + 1])) {
+              src = lines[i + 1];
+              i++;
+            }
+          }
+          const clean = normalizeHeaderTitle(src.replace(/^company\s*:?\s*/i, '')).cleanTitle;
+          if (clean && !INQUIRY_NOISE_TOKEN_RE.test(clean)) {
+            pendingInqCreditors.push(clean);
+            if (pendingInqCreditors.length > 4) pendingInqCreditors.shift();
+            lastInqCreditor = clean;
+          }
+          continue;
+        }
+
+        if (
+          !INQUIRY_NOISE_TOKEN_RE.test(line) &&
+          isStandaloneCreditorCandidate(line)
+        ) {
+          const clean = normalizeHeaderTitle(line).cleanTitle;
+          if (clean && !INQUIRY_NOISE_TOKEN_RE.test(clean)) {
+            pendingInqCreditors.push(clean);
+            if (pendingInqCreditors.length > 4) pendingInqCreditors.shift();
+            lastInqCreditor = clean;
+          }
+        }
       }
       continue;
     }
@@ -1410,6 +1589,8 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
 
   return {
     cards: dedupedCards,
+    hardPulls: parsedHardPulls.sort((a, b) => b.date.localeCompare(a.date)),
+    detectedBureau: firstDetectedBureau || defaultReportBureau,
     skippedNonCardCount,
     skippedInquiryCount,
     unidentifiedCount: dedupedCards.filter((c) => c.unidentified).length,
@@ -1799,11 +1980,16 @@ type CompactCatalogTuple = [1, string, string, number, number?, string?];
 type CompactCustomTuple = [0, string, IssuerId, string, number, number, string?];
 type CompactCardTuple = CompactCatalogTuple | CompactCustomTuple;
 
+type CompactHpTuple = [string, Bureau, (IssuerId | '')?, (0 | 1)?, string?];
+
 interface CompactProfile {
   s: string; // state
   b: 0 | 1; // hasBoaRelationship
   a: 0 | 1; // excludeAuFrom524
   c: CompactCardTuple[];
+  t?: number; // optional manualHpTotal6m
+  m?: Partial<Record<Bureau, number>>; // optional manualHp6m
+  h?: CompactHpTuple[]; // optional hardPulls
 }
 
 interface CompactSyncPayload {
@@ -1891,12 +2077,35 @@ function unpackCard(t: CompactCardTuple): UserCard | null {
 }
 
 function packProfile(p: ProfileData): CompactProfile {
-  return {
+  const out: CompactProfile = {
     s: p.state || 'CA',
     b: p.hasBoaRelationship ? 1 : 0,
     a: p.excludeAuFrom524 ? 1 : 0,
     c: p.cards.map(packCard),
   };
+  if (typeof p.manualHpTotal6m === 'number' && Number.isFinite(p.manualHpTotal6m)) {
+    out.t = Math.max(0, Math.round(p.manualHpTotal6m));
+  }
+  if (p.manualHp6m && Object.keys(p.manualHp6m).length > 0) {
+    const cleanM: Partial<Record<Bureau, number>> = {};
+    for (const bur of ['EX', 'EQ', 'TU'] as const) {
+      const v = p.manualHp6m[bur];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        cleanM[bur] = Math.max(0, Math.round(v));
+      }
+    }
+    if (Object.keys(cleanM).length > 0) out.m = cleanM;
+  }
+  if (p.hardPulls && p.hardPulls.length > 0) {
+    out.h = p.hardPulls.map((hp): CompactHpTuple => {
+      const isBiz: 0 | 1 = hp.kind === 'business' ? 1 : 0;
+      if (hp.label) return [hp.date, hp.bureau, hp.issuer ?? '', isBiz, hp.label];
+      if (isBiz) return [hp.date, hp.bureau, hp.issuer ?? '', 1];
+      if (hp.issuer) return [hp.date, hp.bureau, hp.issuer];
+      return [hp.date, hp.bureau];
+    });
+  }
+  return out;
 }
 
 function unpackProfile(cp: CompactProfile): ProfileData | null {
@@ -1906,11 +2115,43 @@ function unpackProfile(cp: CompactProfile): ProfileData | null {
     const c = unpackCard(item);
     if (c) cards.push(c);
   }
+  const manualHpTotal6m =
+    typeof cp.t === 'number' && Number.isFinite(cp.t) ? Math.max(0, Math.round(cp.t)) : undefined;
+  let manualHp6m: Partial<Record<Bureau, number>> | undefined;
+  if (cp.m && typeof cp.m === 'object') {
+    const cleanM: Partial<Record<Bureau, number>> = {};
+    for (const bur of ['EX', 'EQ', 'TU'] as const) {
+      const v = cp.m[bur];
+      if (typeof v === 'number' && Number.isFinite(v)) {
+        cleanM[bur] = Math.max(0, Math.round(v));
+      }
+    }
+    if (Object.keys(cleanM).length > 0) manualHp6m = cleanM;
+  }
+  let hardPulls: HardPullRecord[] | undefined;
+  if (Array.isArray(cp.h) && cp.h.length > 0) {
+    const list: HardPullRecord[] = [];
+    for (const t of cp.h) {
+      if (!Array.isArray(t) || typeof t[0] !== 'string' || !['EX', 'EQ', 'TU'].includes(t[1])) continue;
+      list.push({
+        id: crypto.randomUUID(),
+        date: t[0],
+        bureau: t[1],
+        ...(t[2] ? { issuer: t[2] as IssuerId } : {}),
+        ...(t[3] === 1 ? { kind: 'business' } : {}),
+        ...(typeof t[4] === 'string' && t[4] ? { label: t[4] } : {}),
+      });
+    }
+    if (list.length > 0) hardPulls = list;
+  }
   return {
     state: typeof cp.s === 'string' && cp.s.length === 2 ? cp.s : 'CA',
     hasBoaRelationship: Boolean(cp.b),
     excludeAuFrom524: Boolean(cp.a),
     cards,
+    ...(manualHpTotal6m !== undefined ? { manualHpTotal6m } : {}),
+    ...(manualHp6m ? { manualHp6m } : {}),
+    ...(hardPulls ? { hardPulls } : {}),
   };
 }
 
@@ -2012,12 +2253,13 @@ export function decodeSyncCode(rawCode: string): AppStorage | null {
 
 export function formatReportImportSummary(
   res: CreditReportParseResult,
-  lang: Language
+  lang: Language,
+  importedHpCount = 0
 ): string {
   const en = lang === 'en';
   const closedCount = res.cards.filter((c) => c.closed).length;
   const auCount = res.cards.filter((c) => c.kind === 'au').length;
-  const skippedTotal = res.skippedNonCardCount + res.skippedInquiryCount;
+  const skippedTotal = res.skippedNonCardCount + (importedHpCount > 0 ? 0 : res.skippedInquiryCount);
 
   if (en) {
     const parts: string[] = [`Imported ${res.cards.length} credit card${res.cards.length === 1 ? '' : 's'}`];
@@ -2025,7 +2267,16 @@ export function formatReportImportSummary(
     if (closedCount > 0) sub.push(`${closedCount} closed`);
     if (auCount > 0) sub.push(`${auCount} AU`);
     if (sub.length > 0) parts[0] += ` (${sub.join(', ')})`;
-    if (skippedTotal > 0) parts.push(`auto-skipped ${skippedTotal} non-card loan/HP item${skippedTotal === 1 ? '' : 's'}`);
+    if (importedHpCount > 0) {
+      parts.push(`synced ${importedHpCount} Hard Pull${importedHpCount === 1 ? '' : 's'}`);
+    }
+    if (skippedTotal > 0) {
+      parts.push(
+        `auto-skipped ${skippedTotal} non-card ${importedHpCount > 0 ? 'loan' : 'loan/HP'} item${
+          skippedTotal === 1 ? '' : 's'
+        }`
+      );
+    }
     if (res.unidentifiedCount > 0) {
       parts.push(`tap "Pick Card" on ${res.unidentifiedCount} generic bank line${res.unidentifiedCount === 1 ? '' : 's'} for exact annual fees & family rules`);
     }
@@ -2037,7 +2288,12 @@ export function formatReportImportSummary(
   if (closedCount > 0) sub.push(`${closedCount} 张已关`);
   if (auCount > 0) sub.push(`${auCount} 张副卡`);
   if (sub.length > 0) parts[0] += `（含 ${sub.join('、')}）`;
-  if (skippedTotal > 0) parts.push(`已自动过滤 ${skippedTotal} 项车贷/房贷/HP`);
+  if (importedHpCount > 0) {
+    parts.push(`同步带入 ${importedHpCount} 条 Hard Pull`);
+  }
+  if (skippedTotal > 0) {
+    parts.push(`已自动过滤 ${skippedTotal} 项${importedHpCount > 0 ? '车贷/房贷' : '车贷/房贷/HP'}`);
+  }
   if (res.unidentifiedCount > 0) {
     parts.push(`5/24 已就绪，可在卡包点击「选具体卡种」补全 ${res.unidentifiedCount} 张卡的年费与互斥`);
   }

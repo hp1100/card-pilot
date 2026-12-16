@@ -4,10 +4,12 @@ import {
   getCatalogCardName,
   getIssuerLabel,
 } from '../data/cardCatalog';
-import { isChaseMostlyExOnly } from '../data/stateBureauData';
+import { getBureauAdvice, isChaseMostlyExOnly } from '../data/stateBureauData';
 import type {
   AnnualFeeItem,
+  Bureau,
   CatalogCard,
+  HardPullRecord,
   IssuerId,
   IssuerRuleMetric,
   IssuerRuleSummary,
@@ -46,6 +48,146 @@ export function diffDays(from: Date, to: Date): number {
 function isWithinPastDays(openedYmd: string, today: Date, maxDays: number): boolean {
   const d = diffDays(parseLocalDate(openedYmd), today);
   return d >= 0 && d <= maxDays;
+}
+
+export interface BureauHpSnapshot {
+  mode: 'none' | 'total' | 'per_bureau';
+  hasAnyHpInput: boolean;
+  total6m: number;
+  totalDated7d: number;
+  hp6m: Record<Bureau, number>;
+  dated6m: Record<Bureau, number>;
+  dated12m: Record<Bureau, number>;
+  dated7d: Record<Bureau, number>;
+  isManual: Record<Bureau, boolean>;
+  activeHardPulls: HardPullRecord[];
+}
+
+export function computeBureauHpSnapshot(profile: ProfileData, today = new Date()): BureauHpSnapshot {
+  const allDated = profile.hardPulls ?? [];
+  const activeHardPulls = allDated
+    .filter((hp) => diffDays(parseLocalDate(hp.date), today) >= 0)
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  const dated6m: Record<Bureau, number> = { EX: 0, EQ: 0, TU: 0 };
+  const dated12m: Record<Bureau, number> = { EX: 0, EQ: 0, TU: 0 };
+  const dated7d: Record<Bureau, number> = { EX: 0, EQ: 0, TU: 0 };
+
+  for (const hp of activeHardPulls) {
+    const b = hp.bureau;
+    if (b !== 'EX' && b !== 'EQ' && b !== 'TU') continue;
+    if (isWithinPastDays(hp.date, today, 365)) dated12m[b]++;
+    if (isWithinPastDays(hp.date, today, 183)) dated6m[b]++;
+    if (isWithinPastDays(hp.date, today, 7)) dated7d[b]++;
+  }
+
+  const isManual: Record<Bureau, boolean> = { EX: false, EQ: false, TU: false };
+  const hp6m: Record<Bureau, number> = { EX: dated6m.EX, EQ: dated6m.EQ, TU: dated6m.TU };
+
+  for (const b of ['EX', 'EQ', 'TU'] as const) {
+    const rawManual = profile.manualHp6m?.[b];
+    if (typeof rawManual === 'number' && Number.isFinite(rawManual)) {
+      isManual[b] = true;
+      hp6m[b] = Math.max(0, Math.round(rawManual));
+    }
+  }
+
+  const hasPerBureauManual = isManual.EX || isManual.EQ || isManual.TU;
+  const hasManualTotal =
+    typeof profile.manualHpTotal6m === 'number' && Number.isFinite(profile.manualHpTotal6m);
+  const totalDated6m = dated6m.EX + dated6m.EQ + dated6m.TU;
+  const totalDated7d = dated7d.EX + dated7d.EQ + dated7d.TU;
+
+  let mode: 'none' | 'total' | 'per_bureau' = 'none';
+  let total6m = 0;
+
+  if (hasManualTotal && !hasPerBureauManual) {
+    mode = 'total';
+    total6m = Math.max(0, Math.round(profile.manualHpTotal6m!), totalDated6m);
+  } else if (hasPerBureauManual || allDated.length > 0) {
+    mode = 'per_bureau';
+    total6m = hp6m.EX + hp6m.EQ + hp6m.TU;
+  }
+
+  const hasAnyHpInput = mode !== 'none';
+
+  return {
+    mode,
+    hasAnyHpInput,
+    total6m,
+    totalDated7d,
+    hp6m,
+    dated6m,
+    dated12m,
+    dated7d,
+    isManual,
+    activeHardPulls,
+  };
+}
+
+/**
+ * Deduplicates Citi Hard Pull / unapproved application records against already-approved Citi cards
+ * (1-to-1 greedy matching within ±5 days) so importing a credit report with both an approved Citi card
+ * AND its corresponding Hard Pull never double-counts toward 1/8 · 2/65 · 1/95.
+ */
+function collectCitiApplicationDates(
+  citiPersonalCards: UserCard[],
+  citiBizCards: UserCard[],
+  activeHardPulls: HardPullRecord[]
+): { personalDates: string[]; bizDates: string[]; unapprovedCount65d: number; today?: Date } {
+  const allCitiCards = [...citiPersonalCards, ...citiBizCards];
+  const claimedCardIds = new Set<string>();
+  const extraPersonalDates: string[] = [];
+  const extraBizDates: string[] = [];
+
+  for (const hp of activeHardPulls) {
+    if (hp.issuer !== 'Citi') continue;
+    const matchedCard = allCitiCards.find(
+      (c) =>
+        !claimedCardIds.has(c.id) &&
+        (hp.fromReport || !hp.kind || c.kind === hp.kind) &&
+        Math.abs(diffDays(parseLocalDate(c.openedDate), parseLocalDate(hp.date))) <= 5
+    );
+    if (matchedCard) {
+      claimedCardIds.add(matchedCard.id);
+      continue;
+    }
+    if (hp.kind === 'business') {
+      extraBizDates.push(hp.date);
+    } else {
+      extraPersonalDates.push(hp.date);
+    }
+  }
+
+  return {
+    personalDates: [...citiPersonalCards.map((c) => c.openedDate), ...extraPersonalDates].sort(
+      (a, b) => b.localeCompare(a)
+    ),
+    bizDates: [...citiBizCards.map((c) => c.openedDate), ...extraBizDates].sort((a, b) =>
+      b.localeCompare(a)
+    ),
+    unapprovedCount65d: extraPersonalDates.length,
+  };
+}
+
+export function mergeImportedHardPulls(
+  existing: HardPullRecord[] | undefined,
+  incoming: HardPullRecord[]
+): HardPullRecord[] {
+  const base = [...(existing ?? [])];
+  const makeKey = (hp: HardPullRecord) => {
+    const party = (hp.issuer ?? hp.label ?? 'unknown').toLowerCase().replace(/[^a-z0-9]+/g, '');
+    return `${hp.bureau}|${hp.date}|${party}`;
+  };
+  const seen = new Set(base.map(makeKey));
+  for (const inc of incoming) {
+    const k = makeKey(inc);
+    if (!seen.has(k)) {
+      seen.add(k);
+      base.push(inc);
+    }
+  }
+  return base.sort((a, b) => b.date.localeCompare(a.date));
 }
 
 interface PhraseEntry {
@@ -730,38 +872,108 @@ export function evaluateAllRules(
     details: amexDetails,
   };
 
-  // 3. Citi: 1/8 & 2/65 (Personal), 1/95 (Business), 3/6 new-account sensitivity
+  // 3. Citi: 1/8 & 2/65 (Personal apps + unapproved HPs), 1/95 (Business), 3/6 new-account & optional per-bureau HP sensitivity
+  const hpSnap = computeBureauHpSnapshot(profile, today);
   const citiPersonal = sortedNewest.filter((c) => c.issuer === 'Citi' && c.kind === 'personal');
   const citiBiz = sortedNewest.filter((c) => c.issuer === 'Citi' && c.kind === 'business');
-  const citiLast8 = citiPersonal.filter((c) => isWithinPastDays(c.openedDate, today, 8));
-  const citiLast65 = citiPersonal.filter((c) => isWithinPastDays(c.openedDate, today, 65));
-  const citiBizLast95 = citiBiz.filter((c) => isWithinPastDays(c.openedDate, today, 95));
+  const citiAppDates = collectCitiApplicationDates(citiPersonal, citiBiz, hpSnap.activeHardPulls);
+  const citiLast8Dates = citiAppDates.personalDates.filter((d) => isWithinPastDays(d, today, 8));
+  const citiLast65Dates = citiAppDates.personalDates.filter((d) => isWithinPastDays(d, today, 65));
+  const citiBizLast95Dates = citiAppDates.bizDates.filter((d) => isWithinPastDays(d, today, 95));
   const allPersonal6m = sortedNewest.filter(
     (c) => c.reportsToPersonal && c.kind !== 'au' && isWithinPastDays(c.openedDate, today, 183)
   ).length;
 
-  const citiBlocked = citiLast8.length >= 1 || citiLast65.length >= 2;
-  const citiWarn = !citiBlocked && (allPersonal6m >= 2 || citiBizLast95.length >= 1);
+  const isTotalHpMode = hpSnap.mode === 'total';
+  const citiBureauPrimary = getBureauAdvice(profile.state, 'Citi', lang).primary;
+  const maxCitiPrimaryHp6m = !hpSnap.hasAnyHpInput
+    ? 0
+    : isTotalHpMode
+    ? hpSnap.total6m
+    : Math.max(...citiBureauPrimary.map((b) => hpSnap.hp6m[b]));
+  const minCitiPrimaryHp6m = !hpSnap.hasAnyHpInput
+    ? 0
+    : isTotalHpMode
+    ? hpSnap.total6m
+    : Math.min(...citiBureauPrimary.map((b) => hpSnap.hp6m[b]));
+  const recent7dOnCitiPrimary =
+    hpSnap.hasAnyHpInput &&
+    (isTotalHpMode
+      ? hpSnap.totalDated7d >= 1
+      : citiBureauPrimary.some((b) => hpSnap.dated7d[b] >= 1));
+
+  const citiBlocked = citiLast8Dates.length >= 1 || citiLast65Dates.length >= 2;
+  const citiWarn =
+    !citiBlocked &&
+    (allPersonal6m >= 2 ||
+      citiBizLast95Dates.length >= 1 ||
+      (hpSnap.hasAnyHpInput && (maxCitiPrimaryHp6m >= 2 || recent7dOnCitiPrimary)));
   const citiDetails: string[] = [];
-  if (citiLast8.length >= 1) {
-    const dt = formatYmd(addDays(parseLocalDate(citiLast8[0].openedDate), 9));
+  if (citiLast8Dates.length >= 1) {
+    const dt = formatYmd(addDays(parseLocalDate(citiLast8Dates[0]), 9));
     citiDetails.push(
       en
-        ? `Personal 1/8 cooldown until ${dt} (note: denied applications also trigger 1/8)`
-        : `个人卡 1/8 冷却至 ${dt}（注意被拒申请也算 1/8）`
+        ? `Personal 1/8 cooldown until ${dt} (includes unapproved applications / HPs)`
+        : `个人卡 1/8 冷却至 ${dt}（含未批卡申请/HP）`
     );
   }
-  if (citiLast65.length >= 2) {
-    const dt = formatYmd(addDays(parseLocalDate(citiLast65[1].openedDate), 66));
+  if (citiLast65Dates.length >= 2) {
+    const dt = formatYmd(addDays(parseLocalDate(citiLast65Dates[1]), 66));
     citiDetails.push(
       en ? `Personal 2/65 cooldown until ${dt}` : `个人卡 2/65 冷却至 ${dt}`
     );
   }
-  if (citiBizLast95.length >= 1) {
-    const dt = formatYmd(addDays(parseLocalDate(citiBizLast95[0].openedDate), 96));
+  if (citiBizLast95Dates.length >= 1) {
+    const dt = formatYmd(addDays(parseLocalDate(citiBizLast95Dates[0]), 96));
     citiDetails.push(
       en ? `Business 1/95 cooldown until ${dt}` : `商业卡 1/95 冷却至 ${dt}`
     );
+  }
+  if (hpSnap.hasAnyHpInput) {
+    if (recent7dOnCitiPrimary) {
+      citiDetails.push(
+        isTotalHpMode
+          ? en
+            ? 'Recent HP alert: New inquiry within past 7d — Citi (especially Strata) frequently auto-denies; wait at least 7–14 days'
+            : '近期新 HP 高危：近 7 天内有新 HP，Citi（尤其 Strata 系列）极易秒拒，建议至少隔 7–14 天'
+          : en
+          ? `Recent HP alert: New inquiry within past 7d on ${profile.state} primary bureau (${citiBureauPrimary.join('/')}) — Citi (especially Strata) frequently auto-denies; wait at least 7–14 days`
+          : `近期新 HP 高危：${profile.state} 主拉局 (${citiBureauPrimary.join('/')}) 近 7 天内有新 HP，Citi（尤其 Strata 系列）极易秒拒，建议至少隔 7–14 天`
+      );
+    }
+    if (maxCitiPrimaryHp6m >= 3) {
+      if (isTotalHpMode) {
+        citiDetails.push(
+          en
+            ? `High inquiry risk: ${maxCitiPrimaryHp6m} total HPs in 6m — if concentrated on Citi's ${profile.state} primary bureau (${citiBureauPrimary.join('/')}), auto-denial risk is high (tap HP chip to split by bureau if known)`
+            : `近期多 HP 预警：近半年共 ${maxCitiPrimaryHp6m} 个 HP，若集中在 ${profile.state} 州 Citi 主拉局 (${citiBureauPrimary.join('/')}) 秒拒率极高（若清楚具体哪家被拉可点上方铅笔按局细分）`
+        );
+      } else if (citiBureauPrimary.length > 1 && minCitiPrimaryHp6m <= 1) {
+        const highB = citiBureauPrimary.find((b) => hpSnap.hp6m[b] === maxCitiPrimaryHp6m)!;
+        const lowB = citiBureauPrimary.find((b) => hpSnap.hp6m[b] === minCitiPrimaryHp6m)!;
+        citiDetails.push(
+          en
+            ? `Bureau HP split in ${profile.state}: ${highB} has ${maxCitiPrimaryHp6m} HPs/6m (high denial risk) vs ${lowB} ${minCitiPrimaryHp6m} HP (note: freezing ${highB} rarely forces Citi to switch bureaus)`
+            : `${profile.state} 主拉局 HP 分化：${highB} 近半年 ${maxCitiPrimaryHp6m} HP 高危，${lowB} 仅 ${minCitiPrimaryHp6m} HP（注：Citi 强锁主局通常不自动换局，若抽中 ${highB} 秒拒率极高）`
+        );
+      } else {
+        citiDetails.push(
+          en
+            ? `High inquiry risk: ${maxCitiPrimaryHp6m} HPs in 6m on Citi's ${profile.state} primary bureau (${citiBureauPrimary.join('/')}) — freezing won't force another bureau; let 6m HPs cool down`
+            : `主拉局多 HP 高危：${profile.state} 州 Citi 主拉 ${citiBureauPrimary.join('/')} 近半年达 ${maxCitiPrimaryHp6m} HP（锁局不会自动换局，建议养信报等半年 HP 回落再冲）`
+        );
+      }
+    } else if (maxCitiPrimaryHp6m === 2) {
+      citiDetails.push(
+        isTotalHpMode
+          ? en
+            ? `2 HPs in 6m — if both are on Citi's ${profile.state} primary bureau (${citiBureauPrimary.join('/')}), Strata cards are in a borderline inquiry zone`
+            : `近半年已有 2 个 HP，若均落在 ${profile.state} 州 Citi 主拉局 (${citiBureauPrimary.join('/')})，申 Strata 系列处于敏感临界区`
+          : en
+          ? `2 HPs in 6m on Citi's ${profile.state} primary bureau (${citiBureauPrimary.join('/')}) — borderline inquiry sensitivity for Strata cards`
+          : `${profile.state} 州 Citi 主拉局 (${citiBureauPrimary.join('/')}) 近半年已有 2 个 HP，申 Strata 系列处于敏感临界区`
+      );
+    }
   }
   if (allPersonal6m >= 3) {
     citiDetails.push(
@@ -787,13 +999,13 @@ export function evaluateAllRules(
   const citiMetrics: IssuerRuleMetric[] = [
     {
       label: en ? 'Personal 1/8 · 2/65' : '个人 1/8 · 2/65',
-      value: `${citiLast8.length}/1 · ${citiLast65.length}/2`,
+      value: `${citiLast8Dates.length}/1 · ${citiLast65Dates.length}/2`,
       status: citiBlocked ? 'blocked' : 'ok',
     },
     {
       label: en ? 'Biz 1/95' : '商卡 1/95',
-      value: `${citiBizLast95.length}/1`,
-      status: citiBizLast95.length >= 1 ? 'warn' : 'ok',
+      value: `${citiBizLast95Dates.length}/1`,
+      status: citiBizLast95Dates.length >= 1 ? 'warn' : 'ok',
     },
     {
       label: en ? 'All-Bank 6m' : '全行近半年',
@@ -801,30 +1013,115 @@ export function evaluateAllRules(
       status: allPersonal6m >= 2 ? 'warn' : 'ok',
     },
   ];
+  if (hpSnap.hasAnyHpInput) {
+    citiMetrics.push(
+      isTotalHpMode
+        ? {
+            label: en ? '6m HPs' : '半年 HP',
+            value: `${hpSnap.total6m}`,
+            status: maxCitiPrimaryHp6m >= 2 || recent7dOnCitiPrimary ? 'warn' : 'ok',
+            isHpMetric: true,
+          }
+        : {
+            label: en
+              ? `${citiBureauPrimary.join('/')} 6m HP`
+              : `${citiBureauPrimary.join('/')} 半年HP`,
+            value: citiBureauPrimary
+              .map((b) =>
+                citiBureauPrimary.length > 1 ? `${b} ${hpSnap.hp6m[b]}` : `${hpSnap.hp6m[b]}`
+              )
+              .join('·'),
+            status: maxCitiPrimaryHp6m >= 2 || recent7dOnCitiPrimary ? 'warn' : 'ok',
+            isHpMetric: true,
+          }
+    );
+  }
 
   const citiAlerts: { level: RuleStatus; text: string }[] = [];
-  if (citiLast8.length >= 1) {
-    const dt = formatYmd(addDays(parseLocalDate(citiLast8[0].openedDate), 9));
+  if (citiLast8Dates.length >= 1) {
+    const dt = formatYmd(addDays(parseLocalDate(citiLast8Dates[0]), 9));
     citiAlerts.push({
       level: 'blocked',
       text: en
-        ? `Personal 1/8 cooldown until ${dt} (denials count too)`
-        : `个人卡 1/8 冷却至 ${dt}（被拒申请也算）`,
+        ? `Personal 1/8 cooldown until ${dt} (unapproved apps count too)`
+        : `个人卡 1/8 冷却至 ${dt}（未批卡申请也算）`,
     });
   }
-  if (citiLast65.length >= 2) {
-    const dt = formatYmd(addDays(parseLocalDate(citiLast65[1].openedDate), 66));
+  if (citiLast65Dates.length >= 2) {
+    const dt = formatYmd(addDays(parseLocalDate(citiLast65Dates[1]), 66));
     citiAlerts.push({
       level: 'blocked',
       text: en ? `Personal 2/65 cooldown until ${dt}` : `个人卡 2/65 冷却至 ${dt}`,
     });
   }
-  if (citiBizLast95.length >= 1) {
-    const dt = formatYmd(addDays(parseLocalDate(citiBizLast95[0].openedDate), 96));
+  if (citiBizLast95Dates.length >= 1) {
+    const dt = formatYmd(addDays(parseLocalDate(citiBizLast95Dates[0]), 96));
     citiAlerts.push({
       level: 'warn',
       text: en ? `Business 1/95 cooldown until ${dt}` : `商业卡 1/95 冷却至 ${dt}`,
     });
+  }
+  if (hpSnap.hasAnyHpInput) {
+    if (recent7dOnCitiPrimary) {
+      citiAlerts.push({
+        level: 'warn',
+        text: isTotalHpMode
+          ? en
+            ? 'New HP within past 7d — Citi frequently auto-denies; wait 7–14+ days before applying'
+            : '近 7 天内有新 HP，Citi 极易秒拒，建议隔 7–14 天再申'
+          : en
+          ? `New HP within 7d on ${profile.state} primary bureau (${citiBureauPrimary.join('/')}) — wait 7–14+ days before applying`
+          : `近 7 天内主拉局 (${citiBureauPrimary.join('/')}) 有新 HP，Citi 极易秒拒，建议隔 7–14 天再申`,
+      });
+    }
+    if (maxCitiPrimaryHp6m >= 3) {
+      if (isTotalHpMode) {
+        citiAlerts.push({
+          level: 'warn',
+          text: en
+            ? `${maxCitiPrimaryHp6m} HPs in 6m — high risk if on ${profile.state} primary pull (${citiBureauPrimary.join('/')}); tap HP chip to split by bureau if known`
+            : `近半年共 ${maxCitiPrimaryHp6m} 个 HP，若落在 ${profile.state} 主拉局 (${citiBureauPrimary.join('/')}) 拒率极高（知晓具体哪家可点铅笔按局细分）`,
+        });
+      } else if (citiBureauPrimary.length > 1 && minCitiPrimaryHp6m <= 1) {
+        const highB = citiBureauPrimary.find((b) => hpSnap.hp6m[b] === maxCitiPrimaryHp6m)!;
+        const lowB = citiBureauPrimary.find((b) => hpSnap.hp6m[b] === minCitiPrimaryHp6m)!;
+        citiAlerts.push({
+          level: 'warn',
+          text: en
+            ? `${profile.state} pulls ${citiBureauPrimary.join(' or ')}: ${highB} has ${maxCitiPrimaryHp6m} HPs/6m vs ${lowB} ${minCitiPrimaryHp6m} (freezing ${highB} won't force a switch)`
+            : `${profile.state} 拉 ${citiBureauPrimary.join('/')}: ${highB} 近半年 ${maxCitiPrimaryHp6m} HP 高危、${lowB} ${minCitiPrimaryHp6m} HP（锁局不自动换局）`,
+        });
+      } else {
+        citiAlerts.push({
+          level: 'warn',
+          text: en
+            ? `${citiBureauPrimary.join('/')} has ${maxCitiPrimaryHp6m} HPs in 6m (${profile.state} primary pull; freezing won't force another bureau)`
+            : `${profile.state} 主拉局 (${citiBureauPrimary.join('/')}) 近半年达 ${maxCitiPrimaryHp6m} HP 高危（锁局不自动换局，建议缓申）`,
+        });
+      }
+    } else if (maxCitiPrimaryHp6m === 2 && allPersonal6m < 2) {
+      citiAlerts.push({
+        level: 'warn',
+        text: isTotalHpMode
+          ? en
+            ? `2 HPs in 6m — borderline for Citi Strata if both are on ${citiBureauPrimary.join('/')}`
+            : `近半年 2 个 HP（若均在主拉局 ${citiBureauPrimary.join('/')}，申 Strata 系列需留意查询敏感度）`
+          : en
+          ? `2 HPs in 6m on ${citiBureauPrimary.join('/')} — Citi Strata is sensitive to recent inquiries`
+          : `主拉局 (${citiBureauPrimary.join('/')}) 近半年已有 2 个 HP，申 Strata 系列留意近期查询敏感度`,
+      });
+    } else if (maxCitiPrimaryHp6m <= 1 && !recent7dOnCitiPrimary && allPersonal6m >= 2) {
+      citiAlerts.push({
+        level: 'ok',
+        text: isTotalHpMode
+          ? en
+            ? `Low-HP advantage: Only ${maxCitiPrimaryHp6m} HP in 6m despite ${allPersonal6m} new cards (e.g. Amex Soft Pulls)`
+            : `低 HP 优势：虽近半年新开 ${allPersonal6m} 卡，但近半年仅 ${maxCitiPrimaryHp6m} 个 HP（如 Amex 老户 Soft Pull）`
+          : en
+          ? `Low-HP advantage: Only ${maxCitiPrimaryHp6m} HP in 6m on ${citiBureauPrimary.join('/')} despite ${allPersonal6m} new cards (e.g. Amex Soft Pulls)`
+          : `低 HP 优势：虽近半年新开 ${allPersonal6m} 卡，但主拉局 (${citiBureauPrimary.join('/')}) 仅 ${maxCitiPrimaryHp6m} 个 HP`,
+      });
+    }
   }
   if (allPersonal6m >= 2) {
     citiAlerts.push({
@@ -839,7 +1136,7 @@ export function evaluateAllRules(
     issuer: 'Citi',
     label: 'Citi',
     status: citiBlocked ? 'blocked' : citiWarn ? 'warn' : 'ok',
-    headline: en ? `${citiLast65.length} / 65d` : `${citiLast65.length}/65天`,
+    headline: en ? `${citiLast65Dates.length} / 65d` : `${citiLast65Dates.length}/65天`,
     subline: citiBlocked
       ? en
         ? '1/8 or 2/65 cooldown'
@@ -848,10 +1145,26 @@ export function evaluateAllRules(
       ? en
         ? `${allPersonal6m} in 6m · ≥3/6 risk`
         : `近半年 ${allPersonal6m} 卡 · 3/6 高危`
-      : citiBizLast95.length >= 1
+      : hpSnap.hasAnyHpInput && (maxCitiPrimaryHp6m >= 3 || recent7dOnCitiPrimary)
+      ? en
+        ? recent7dOnCitiPrimary
+          ? 'New HP <7d · High risk'
+          : `${maxCitiPrimaryHp6m} HPs/6m · High risk`
+        : recent7dOnCitiPrimary
+        ? '近 7 天有新 HP · 高危'
+        : isTotalHpMode
+        ? `近半年 ${maxCitiPrimaryHp6m} HP · 高危`
+        : `主拉局半年 ${maxCitiPrimaryHp6m} HP · 高危`
+      : citiBizLast95Dates.length >= 1
       ? en
         ? 'Personal OK · Biz 1/95'
         : '个人可申 · 商卡 1/95 冷却'
+      : hpSnap.hasAnyHpInput && maxCitiPrimaryHp6m === 2
+      ? en
+        ? '2 HPs/6m · Watch Strata'
+        : isTotalHpMode
+        ? '近半年 2 HP · 留意'
+        : '主拉局半年 2 HP · 留意'
       : en
       ? '1/8 & 2/65 clear'
       : '1/8 与 2/65 均通过',
@@ -1157,15 +1470,27 @@ export function evaluateAllRules(
     details: c1Details,
   };
 
-  // 6. U.S. Bank ("0/6 & 1/12" strictness) / Wells Fargo (1/6 + implicit 6/24) / Barclays (6/24 + active spend)
+  // 6. U.S. Bank ("0/6 & 1/12" strictness + optional per-bureau 6m HP check) / Wells Fargo (1/6 + implicit 6/24) / Barclays (6/24 + TU pull)
   const wfPersonal6m = sortedNewest.filter(
     (c) => c.issuer === 'WellsFargo' && c.kind === 'personal' && isWithinPastDays(c.openedDate, today, 183)
   );
+  const usbBureauPrimary = getBureauAdvice(profile.state, 'USBank', lang).primary;
+  const maxUsbPrimaryHp6m = !hpSnap.hasAnyHpInput
+    ? 0
+    : isTotalHpMode
+    ? hpSnap.total6m
+    : Math.max(...usbBureauPrimary.map((b) => hpSnap.hp6m[b]));
+  const minUsbPrimaryHp6m = !hpSnap.hasAnyHpInput
+    ? 0
+    : isTotalHpMode
+    ? hpSnap.total6m
+    : Math.min(...usbBureauPrimary.map((b) => hpSnap.hp6m[b]));
+
   const usbHighRisk = allPersonal6m >= 2 || allPersonal12m >= 3;
   const usbBlocked = wfPersonal6m.length >= 1 || usbHighRisk;
   const usbStatus: RuleStatus = usbBlocked
     ? 'blocked'
-    : allPersonal6m >= 1 || allPersonal12m >= 2
+    : allPersonal6m >= 1 || allPersonal12m >= 2 || (hpSnap.hasAnyHpInput && maxUsbPrimaryHp6m >= 2)
     ? 'warn'
     : 'ok';
 
@@ -1181,6 +1506,29 @@ export function evaluateAllRules(
       ? `Wells Fargo / Barclays note: ${count524}/6 in 24m (both dislike ≥6/24; WF rarely overturns, while Barclays allows CL-shift Recon)`
       : `Wells Fargo / Barclays 参考：24 个月新户 ${count524}/6（两家对 ≥6/24 多卡党均易拒，WF 无人工翻盘，Barclays 可挪额度 Recon）`,
   ];
+  if (hpSnap.hasAnyHpInput && maxUsbPrimaryHp6m >= 2) {
+    if (isTotalHpMode) {
+      usbDetails.push(
+        en
+          ? `${maxUsbPrimaryHp6m} HPs in 6m — U.S. Bank dislikes ≥2/6 HPs on its ${profile.state} pull (${usbBureauPrimary.join('/')}) without prior deposits (tap HP chip to split by bureau if known; Barclays pulls TU)`
+          : `近半年共 ${maxUsbPrimaryHp6m} 个 HP：若落在 ${profile.state} 主拉局 (${usbBureauPrimary.join('/')}) 无砖申 U.S. Bank 拒率偏高（知晓具体哪家可按局细分；Barclays 90%+ 只看 TU）`
+      );
+    } else if (usbBureauPrimary.length > 1 && minUsbPrimaryHp6m <= 1) {
+      const highB = usbBureauPrimary.find((b) => hpSnap.hp6m[b] === maxUsbPrimaryHp6m)!;
+      const lowB = usbBureauPrimary.find((b) => hpSnap.hp6m[b] === minUsbPrimaryHp6m)!;
+      usbDetails.push(
+        en
+          ? `Bureau 6m HP split (${highB} ${maxUsbPrimaryHp6m} vs ${lowB} ${minUsbPrimaryHp6m}): Barclays pulls TU (safe to freeze EX); U.S. Bank has elevated denial risk if it pulls ${highB}`
+          : `各局半年 HP 分化（${highB} ${maxUsbPrimaryHp6m} · ${lowB} ${minUsbPrimaryHp6m}）：Barclays 90%+ 只看 TU 可锁 EX 申；U.S. Bank 若抽中 ${highB} 无砖拒率偏高`
+      );
+    } else {
+      usbDetails.push(
+        en
+          ? `High 6m inquiries on ${profile.state} primary bureaus (${usbBureauPrimary.join('/')}: ${maxUsbPrimaryHp6m} HPs) — U.S. Bank dislikes ≥2/6 HPs without a prior deposit relationship`
+          : `${profile.state} 主拉局 (${usbBureauPrimary.join('/')}) 近半年达 ${maxUsbPrimaryHp6m} HP，无本行 Checking 关系直申 U.S. Bank 拒率偏高`
+      );
+    }
+  }
   if (wfPersonal6m.length >= 1) {
     const wfUnlock = formatYmd(addDays(parseLocalDate(wfPersonal6m[0].openedDate), 184));
     usbDetails.push(
@@ -1209,6 +1557,29 @@ export function evaluateAllRules(
       status: count524 >= 6 ? 'warn' : 'ok',
     },
   ];
+  if (hpSnap.hasAnyHpInput) {
+    usbMetrics.push(
+      isTotalHpMode
+        ? {
+            label: en ? '6m HPs' : '半年 HP',
+            value: `${hpSnap.total6m}`,
+            status: maxUsbPrimaryHp6m >= 2 ? 'warn' : 'ok',
+            isHpMetric: true,
+          }
+        : {
+            label: en
+              ? `${usbBureauPrimary.join('/')} 6m HP`
+              : `${usbBureauPrimary.join('/')} 半年HP`,
+            value: usbBureauPrimary
+              .map((b) =>
+                usbBureauPrimary.length > 1 ? `${b} ${hpSnap.hp6m[b]}` : `${hpSnap.hp6m[b]}`
+              )
+              .join('·'),
+            status: maxUsbPrimaryHp6m >= 2 ? 'warn' : 'ok',
+            isHpMetric: true,
+          }
+    );
+  }
 
   const usbAlerts: { level: RuleStatus; text: string }[] = [];
   if (usbHighRisk) {
@@ -1225,6 +1596,32 @@ export function evaluateAllRules(
         ? 'Borderline U.S. Bank 1/6 or 2/12 — prior USB Checking/card relationship recommended'
         : '处于 U.S. Bank 1/6 或 2/12 临界区，建议有本行 Checking/老户关系再申',
     });
+  }
+  if (hpSnap.hasAnyHpInput && maxUsbPrimaryHp6m >= 2) {
+    if (isTotalHpMode) {
+      usbAlerts.push({
+        level: 'warn',
+        text: en
+          ? `${maxUsbPrimaryHp6m} HPs in 6m — U.S. Bank prefers ≤1/6 HPs without deposits (tap HP chip to split by bureau if known)`
+          : `近半年共 ${maxUsbPrimaryHp6m} 个 HP，无砖申 U.S. Bank 偏悬（知晓具体哪家可点铅笔按局细分）`,
+      });
+    } else if (usbBureauPrimary.length > 1 && minUsbPrimaryHp6m <= 1) {
+      const highB = usbBureauPrimary.find((b) => hpSnap.hp6m[b] === maxUsbPrimaryHp6m)!;
+      const lowB = usbBureauPrimary.find((b) => hpSnap.hp6m[b] === minUsbPrimaryHp6m)!;
+      usbAlerts.push({
+        level: 'warn',
+        text: en
+          ? `6m HPs: ${highB} ${maxUsbPrimaryHp6m} vs ${lowB} ${minUsbPrimaryHp6m} — Barclays pulls TU (safe to freeze EX); USB risks denial if ${highB} pulled`
+          : `各局半年 HP 分化（${highB} ${maxUsbPrimaryHp6m} · ${lowB} ${minUsbPrimaryHp6m}）：Barclays 看 TU 可锁 EX 申；USB 若抽中 ${highB} 偏悬`,
+      });
+    } else {
+      usbAlerts.push({
+        level: 'warn',
+        text: en
+          ? `${usbBureauPrimary.join('/')} has ${maxUsbPrimaryHp6m} HPs in 6m — U.S. Bank prefers ≤1/6 HPs without deposits`
+          : `主拉局 (${usbBureauPrimary.join('/')}) 近半年达 ${maxUsbPrimaryHp6m} HP，无砖申 U.S. Bank 拒率偏高`,
+      });
+    }
   }
   if (count524 >= 6) {
     usbAlerts.push({
@@ -1845,11 +2242,16 @@ export function checkTargetCardEligibility(
       }
     }
     if (target.kind === 'business') {
-      const biz95 = profile.cards.filter(
-        (c) => c.issuer === 'Citi' && c.kind === 'business' && isWithinPastDays(c.openedDate, today, 95)
-      );
-      if (biz95.length >= 1) {
-        const dt = formatYmd(addDays(parseLocalDate(biz95[0].openedDate), 96));
+      const hpSnapTarget = computeBureauHpSnapshot(profile, today);
+      const citiPersonalT = profile.cards.filter((c) => c.issuer === 'Citi' && c.kind === 'personal');
+      const citiBizT = profile.cards.filter((c) => c.issuer === 'Citi' && c.kind === 'business');
+      const citiBizDates95 = collectCitiApplicationDates(
+        citiPersonalT,
+        citiBizT,
+        hpSnapTarget.activeHardPulls
+      ).bizDates.filter((d) => isWithinPastDays(d, today, 95));
+      if (citiBizDates95.length >= 1) {
+        const dt = formatYmd(addDays(parseLocalDate(citiBizDates95[0]), 96));
         messages.push({
           level: 'blocked',
           text: en
@@ -1859,12 +2261,37 @@ export function checkTargetCardEligibility(
       }
     }
     if (target.family === 'citi_strata') {
-      if (p6m >= 2 || p12m >= 4) {
+      const hpSnapTarget = computeBureauHpSnapshot(profile, today);
+      const isTotalTarget = hpSnapTarget.mode === 'total';
+      const citiPrimaryT = getBureauAdvice(profile.state, 'Citi', lang).primary;
+      const maxHp6mT = !hpSnapTarget.hasAnyHpInput
+        ? 0
+        : isTotalTarget
+        ? hpSnapTarget.total6m
+        : Math.max(...citiPrimaryT.map((b) => hpSnapTarget.hp6m[b]));
+      const recent7dT =
+        hpSnapTarget.hasAnyHpInput &&
+        (isTotalTarget
+          ? hpSnapTarget.totalDated7d >= 1
+          : citiPrimaryT.some((b) => hpSnapTarget.dated7d[b] >= 1));
+
+      if (p6m >= 2 || p12m >= 4 || maxHp6mT >= 2 || recent7dT) {
+        const hpPhraseEn = isTotalTarget
+          ? `${maxHp6mT} total HPs in 6m`
+          : `${citiPrimaryT.join('/')} has ${maxHp6mT} HPs in 6m`;
+        const hpPhraseZh = isTotalTarget
+          ? `近半年共 ${maxHp6mT} HP`
+          : `主拉局 ${citiPrimaryT.join('/')} 近半年 ${maxHp6mT} HP`;
         messages.push({
           level: 'warn',
-          text: en
-            ? `High HP-waste risk: Citi Strata underwriting penalizes recent velocity (${p6m}/6m · ${p12m}/12m) with high auto-denial odds and minimal Recon recourse.`
-            : `送 HP 高危预警：Strata 系列对近期新户/HP 极严苛（当前 ${p6m}/6 · ${p12m}/12），秒拒率极高且 Recon 几乎无法翻盘。`,
+          text:
+            hpSnapTarget.hasAnyHpInput && (maxHp6mT >= 2 || recent7dT)
+              ? en
+                ? `High HP-waste risk: Citi Strata strictly penalizes recent inquiries (${hpPhraseEn}${recent7dT ? ', incl. <7d HP' : ''}; accounts ${p6m}/6m · ${p12m}/12m) with minimal Recon recourse.`
+                : `送 HP 高危预警：Strata 系列对近期查询极严苛（${hpPhraseZh}${recent7dT ? '，且近 7 天有新 HP' : ''}；新户 ${p6m}/6 · ${p12m}/12），秒拒率极高且 Recon 几乎无法翻盘。`
+              : en
+              ? `High HP-waste risk: Citi Strata underwriting penalizes recent velocity (${p6m}/6m · ${p12m}/12m) with high auto-denial odds and minimal Recon recourse.`
+              : `送 HP 高危预警：Strata 系列对近期新户/HP 极严苛（当前 ${p6m}/6 · ${p12m}/12），秒拒率极高且 Recon 几乎无法翻盘。`,
         });
       }
       if (target.id === 'citi-strata-elite') {

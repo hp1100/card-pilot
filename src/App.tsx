@@ -35,8 +35,10 @@ import {
 import type {
   AmexSlotType,
   AppStorage,
+  Bureau,
   CardKind,
   CatalogCard,
+  HardPullRecord,
   IssuerId,
   Language,
   ProfileData,
@@ -47,6 +49,8 @@ import {
   buildIcsContent,
   checkTargetCardEligibility,
   computeAnnualFeeTimeline,
+  computeBureauHpSnapshot,
+  diffDays,
   evaluateAllRules,
   findCatalogCardByText,
   formatYmd,
@@ -57,6 +61,7 @@ import {
   isCardIn524,
   isCardOpenedBy,
   mergeImportedCards,
+  mergeImportedHardPulls,
   parseLocalDate,
 } from './utils/ruleEngine';
 import {
@@ -500,6 +505,7 @@ export const App: React.FC = () => {
   // Smart Import (PDF / Credit Report / Bulk Paste / Sync Code) drawer state
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
+  const [importReportHps, setImportReportHps] = useState(true);
   const [pdfParsing, setPdfParsing] = useState(false);
   const [pdfDragActive, setPdfDragActive] = useState(false);
   const [importNotice, setImportNotice] = useState<{
@@ -507,6 +513,17 @@ export const App: React.FC = () => {
     zh: string;
     en: string;
   } | null>(null);
+
+  // Optional Hard Pull (single total by default, or split by EX/EQ/TU) & unapproved Application inline bar state
+  const [hpBarOpen, setHpBarOpen] = useState(false);
+  const [hpSplitDraft, setHpSplitDraft] = useState(false);
+  const [unapprovedFormOpen, setUnapprovedFormOpen] = useState(false);
+  const [showReportHpDetails, setShowReportHpDetails] = useState(false);
+  const [hpFormTarget, setHpFormTarget] = useState<
+    'Citi_personal' | 'Citi_business' | 'USBank' | 'Chase' | 'BoA' | 'Other'
+  >('Citi_personal');
+  const [hpFormBureau, setHpFormBureau] = useState<Bureau>('EX');
+  const [hpFormDate, setHpFormDate] = useState(() => formatYmd(new Date()));
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const pdfInputRef = useRef<HTMLInputElement | null>(null);
   const pasteTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -837,6 +854,13 @@ export const App: React.FC = () => {
               : cur.hasBoaRelationship,
             excludeAuFrom524: wasCurEmpty ? parsed.profile.excludeAuFrom524 : cur.excludeAuFrom524,
             cards: mergeImportedCards(cur.cards, migratedIncoming),
+            manualHpTotal6m: wasCurEmpty
+              ? parsed.profile.manualHpTotal6m ?? cur.manualHpTotal6m
+              : cur.manualHpTotal6m,
+            manualHp6m: wasCurEmpty ? parsed.profile.manualHp6m ?? cur.manualHp6m : cur.manualHp6m,
+            hardPulls: parsed.profile.hardPulls
+              ? mergeImportedHardPulls(cur.hardPulls, parsed.profile.hardPulls)
+              : cur.hardPulls,
           },
         };
       });
@@ -883,7 +907,23 @@ export const App: React.FC = () => {
 
     if (parsed.mode === 'credit_report') {
       const wasEmpty = profile.cards.length === 0;
-      updateProfile({ cards: mergeImportedCards(profile.cards, parsed.result.cards) });
+      const incomingHps = importReportHps ? parsed.result.hardPulls : [];
+      const nextPatch: Partial<ProfileData> = {
+        cards: mergeImportedCards(profile.cards, parsed.result.cards),
+      };
+      if (incomingHps.length > 0) {
+        nextPatch.hardPulls = mergeImportedHardPulls(profile.hardPulls, incomingHps);
+        nextPatch.manualHpTotal6m = undefined;
+        if (profile.manualHp6m) {
+          const cleanedManual = { ...profile.manualHp6m };
+          for (const hp of incomingHps) {
+            delete cleanedManual[hp.bureau];
+          }
+          nextPatch.manualHp6m =
+            Object.keys(cleanedManual).length > 0 ? cleanedManual : undefined;
+        }
+      }
+      updateProfile(nextPatch);
       setPasteText('');
       setPasteOpen(false);
       if (parsed.result.unidentifiedCount > 0) {
@@ -893,8 +933,8 @@ export const App: React.FC = () => {
       }
       showTransientNotice(
         'ok',
-        formatReportImportSummary(parsed.result, 'zh'),
-        formatReportImportSummary(parsed.result, 'en')
+        formatReportImportSummary(parsed.result, 'zh', incomingHps.length),
+        formatReportImportSummary(parsed.result, 'en', incomingHps.length)
       );
       return true;
     }
@@ -947,13 +987,29 @@ export const App: React.FC = () => {
         );
         return;
       }
-      updateProfile({ cards: mergeImportedCards(profile.cards, res.cards) });
+      const incomingHps = importReportHps ? res.hardPulls : [];
+      const nextPatch: Partial<ProfileData> = {
+        cards: mergeImportedCards(profile.cards, res.cards),
+      };
+      if (incomingHps.length > 0) {
+        nextPatch.hardPulls = mergeImportedHardPulls(profile.hardPulls, incomingHps);
+        nextPatch.manualHpTotal6m = undefined;
+        if (profile.manualHp6m) {
+          const cleanedManual = { ...profile.manualHp6m };
+          for (const hp of incomingHps) {
+            delete cleanedManual[hp.bureau];
+          }
+          nextPatch.manualHp6m =
+            Object.keys(cleanedManual).length > 0 ? cleanedManual : undefined;
+        }
+      }
+      updateProfile(nextPatch);
       setPasteOpen(false);
       setMobileTab(res.unidentifiedCount > 0 ? 'wallet' : 'rules');
       showTransientNotice(
         'ok',
-        formatReportImportSummary(res, 'zh'),
-        formatReportImportSummary(res, 'en')
+        formatReportImportSummary(res, 'zh', incomingHps.length),
+        formatReportImportSummary(res, 'en', incomingHps.length)
       );
     } catch {
       showTransientNotice(
@@ -1029,6 +1085,128 @@ export const App: React.FC = () => {
     () => getBureauAdvice(profile.state, selectedBureauIssuer, lang),
     [profile.state, selectedBureauIssuer, lang]
   );
+
+  const hpSnapshot = useMemo(
+    () => computeBureauHpSnapshot(profile, evalDate),
+    [profile, evalDate]
+  );
+
+  const handleToggleHpBar = (issuerId: IssuerId) => {
+    const nextOpen = !hpBarOpen;
+    setHpBarOpen(nextOpen);
+    if (nextOpen) {
+      setHpFormTarget(issuerId === 'Citi' ? 'Citi_personal' : 'USBank');
+      const primaryBur = getBureauAdvice(profile.state, issuerId, lang).primary[0];
+      if (primaryBur) setHpFormBureau(primaryBur);
+      setHpFormDate(simDateYmd);
+    }
+  };
+
+  const handleAdjustTotalHp = (delta: number) => {
+    const totalDated =
+      hpSnapshot.dated6m.EX + hpSnapshot.dated6m.EQ + hpSnapshot.dated6m.TU;
+    const nextVal = Math.max(totalDated, Math.min(30, hpSnapshot.total6m + delta));
+    updateProfile({ manualHpTotal6m: nextVal, manualHp6m: undefined });
+  };
+
+  const handleAdjustBureauHp = (bureau: Bureau, delta: number) => {
+    const curVal = hpSnapshot.hp6m[bureau];
+    const minVal = hpSnapshot.dated6m[bureau];
+    const nextVal = Math.max(minVal, Math.min(30, curVal + delta));
+    const nextManual: Partial<Record<Bureau, number>> = {
+      EX: profile.manualHp6m?.EX ?? hpSnapshot.hp6m.EX,
+      EQ: profile.manualHp6m?.EQ ?? hpSnapshot.hp6m.EQ,
+      TU: profile.manualHp6m?.TU ?? hpSnapshot.hp6m.TU,
+      [bureau]: nextVal,
+    };
+    updateProfile({ manualHpTotal6m: undefined, manualHp6m: nextManual });
+  };
+
+  const handleSwitchToSplitHp = (activePrimary: Bureau[]) => {
+    setHpSplitDraft(true);
+    if (hpSnapshot.mode === 'total') {
+      const seedBur = activePrimary[0] ?? 'EX';
+      const baseDated = hpSnapshot.dated6m;
+      const datedSum = baseDated.EX + baseDated.EQ + baseDated.TU;
+      const remainder = Math.max(0, hpSnapshot.total6m - datedSum);
+      updateProfile({
+        manualHpTotal6m: undefined,
+        manualHp6m: {
+          EX: baseDated.EX + (seedBur === 'EX' ? remainder : 0),
+          EQ: baseDated.EQ + (seedBur === 'EQ' ? remainder : 0),
+          TU: baseDated.TU + (seedBur === 'TU' ? remainder : 0),
+        },
+      });
+    }
+  };
+
+  const handleSwitchToTotalHp = () => {
+    setHpSplitDraft(false);
+    if (hpSnapshot.mode === 'per_bureau') {
+      updateProfile({
+        manualHpTotal6m: hpSnapshot.total6m,
+        manualHp6m: undefined,
+      });
+    }
+  };
+
+  const handleAddUnapprovedApp = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!hpFormDate) return;
+    const issuerMap: Record<typeof hpFormTarget, { issuer?: IssuerId; kind?: 'personal' | 'business' }> = {
+      Citi_personal: { issuer: 'Citi', kind: 'personal' },
+      Citi_business: { issuer: 'Citi', kind: 'business' },
+      USBank: { issuer: 'USBank', kind: 'personal' },
+      Chase: { issuer: 'Chase', kind: 'personal' },
+      BoA: { issuer: 'BoA', kind: 'personal' },
+      Other: { issuer: 'Other', kind: 'personal' },
+    };
+    const meta = issuerMap[hpFormTarget];
+    const rec: HardPullRecord = {
+      id: crypto.randomUUID(),
+      date: hpFormDate,
+      bureau: hpFormBureau,
+      issuer: meta.issuer,
+      kind: meta.kind,
+      fromReport: false,
+    };
+    const nextHps = [rec, ...(profile.hardPulls ?? [])].sort((a, b) => b.date.localeCompare(a.date));
+    const patch: Partial<ProfileData> = { hardPulls: nextHps };
+    const dDays = diffDays(parseLocalDate(hpFormDate), evalDate);
+    if (dDays >= 0 && dDays <= 183) {
+      if (typeof profile.manualHpTotal6m === 'number') {
+        const totalDated =
+          hpSnapshot.dated6m.EX + hpSnapshot.dated6m.EQ + hpSnapshot.dated6m.TU;
+        patch.manualHpTotal6m = Math.max(profile.manualHpTotal6m, totalDated + 1);
+      } else if (typeof profile.manualHp6m?.[hpFormBureau] === 'number') {
+        patch.manualHp6m = {
+          ...profile.manualHp6m,
+          [hpFormBureau]: Math.max(
+            profile.manualHp6m[hpFormBureau]!,
+            hpSnapshot.dated6m[hpFormBureau] + 1
+          ),
+        };
+      }
+    }
+    updateProfile(patch);
+    setUnapprovedFormOpen(false);
+  };
+
+  const handleDeleteHardPull = (hpId: string) => {
+    const nextHps = (profile.hardPulls ?? []).filter((h) => h.id !== hpId);
+    updateProfile({ hardPulls: nextHps.length > 0 ? nextHps : undefined });
+  };
+
+  const handleClearAllHps = () => {
+    updateProfile({
+      manualHpTotal6m: undefined,
+      manualHp6m: undefined,
+      hardPulls: undefined,
+    });
+    setHpSplitDraft(false);
+    setUnapprovedFormOpen(false);
+    setShowReportHpDetails(false);
+  };
 
   const selectedRuleSummary = useMemo(() => {
     const ruleKey: IssuerId = BIG_FIVE_ISSUERS.has(selectedBureauIssuer)
@@ -1513,6 +1691,20 @@ export const App: React.FC = () => {
               />
             </div>
 
+            <label className="mb-2.5 inline-flex items-center gap-1.5 text-xs text-zinc-600 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={importReportHps}
+                onChange={(e) => setImportReportHps(e.target.checked)}
+                className="rounded border-zinc-300 accent-zinc-900"
+              />
+              <span>
+                {en
+                  ? 'Also import Hard Pull inquiries from credit reports (optional · refines Citi / USB & unapproved app cooldowns)'
+                  : '同时导入信报中的 Hard Pull 记录（可选 · 用于精算 Citi / U.S. Bank 及未批申请冷却）'}
+              </span>
+            </label>
+
             <textarea
               ref={pasteTextareaRef}
               rows={4}
@@ -1850,16 +2042,21 @@ export const App: React.FC = () => {
                           <Upload className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                           {en ? 'Import JSON / CSV File' : '导入 JSON / CSV 文件'}
                         </button>
-                        {profile.cards.length > 0 && (
+                        {(profile.cards.length > 0 || hpSnapshot.hasAnyHpInput) && (
                           <button
                             type="button"
                             onClick={() => {
                               setWalletMenuOpen(false);
                               const msg = en
-                                ? `Clear all cards in ${store.activePlayer} wallet?`
-                                : `确定清空 ${store.activePlayer} 当前所有卡片吗？`;
+                                ? `Clear all cards and optional HP data in ${store.activePlayer} wallet?`
+                                : `确定清空 ${store.activePlayer} 当前所有卡片与可选 HP 记录吗？`;
                               if (confirm(msg)) {
-                                updateProfile({ cards: [] });
+                                updateProfile({
+                                  cards: [],
+                                  manualHpTotal6m: undefined,
+                                  manualHp6m: undefined,
+                                  hardPulls: undefined,
+                                });
                                 setWalletFilter('all');
                               }
                             }}
@@ -2910,6 +3107,25 @@ export const App: React.FC = () => {
                           : m.status === 'warn'
                           ? 'bg-amber-50/60 border-amber-200/80 text-amber-900'
                           : 'bg-zinc-50 border-zinc-200/75 text-zinc-800';
+                      if (m.isHpMetric) {
+                        return (
+                          <button
+                            key={m.label}
+                            type="button"
+                            onClick={() => handleToggleHpBar(selectedRuleSummary.issuer)}
+                            title={en ? 'Edit recent Hard Pulls' : '点击修改近期 Hard Pull'}
+                            className={`px-2.5 py-1 rounded-lg border text-xs tabular-nums inline-flex items-center gap-1.5 transition-all cursor-pointer ${chipTone} ${
+                              hpBarOpen
+                                ? 'ring-1 ring-zinc-900/25 shadow-2xs'
+                                : 'hover:border-zinc-300'
+                            }`}
+                          >
+                            <span className="text-zinc-500">{m.label}</span>
+                            <span className="font-semibold tracking-tight">{m.value}</span>
+                            <Pencil className="w-3 h-3 opacity-55 shrink-0" />
+                          </button>
+                        );
+                      }
                       return (
                         <div
                           key={m.label}
@@ -2945,7 +3161,321 @@ export const App: React.FC = () => {
                           <span>{en ? 'Exclude AU via Recon' : 'Recon 剔除副卡'}</span>
                         </label>
                       )}
+
+                    {(selectedRuleSummary.issuer === 'Citi' ||
+                      selectedRuleSummary.issuer === 'USBank') &&
+                      !hpSnapshot.hasAnyHpInput && (
+                        <button
+                          type="button"
+                          onClick={() => handleToggleHpBar(selectedRuleSummary.issuer)}
+                          className={`ml-auto inline-flex items-center gap-1 px-2 py-1 rounded-lg border text-xs tabular-nums transition-colors ${
+                            hpBarOpen
+                              ? 'border-zinc-300 bg-zinc-100 text-zinc-900 font-medium'
+                              : 'border-dashed border-zinc-200/90 hover:border-zinc-300 bg-zinc-50/40 hover:bg-zinc-100/70 text-zinc-500 hover:text-zinc-800'
+                          }`}
+                        >
+                          <Plus className="w-3 h-3 shrink-0" />
+                          <span>{en ? 'Recent HPs (Optional)' : '近期 HP (可选)'}</span>
+                        </button>
+                      )}
                   </div>
+
+                  {/* Expandable Optional HP Bar: Defaults to Single 6m Total, Progressive Disclosure to EX/EQ/TU + Unapproved App Tracker */}
+                  {(selectedRuleSummary.issuer === 'Citi' ||
+                    selectedRuleSummary.issuer === 'USBank') &&
+                    hpBarOpen && (() => {
+                      const activePrimary = getBureauAdvice(
+                        profile.state,
+                        selectedRuleSummary.issuer,
+                        lang
+                      ).primary;
+                      const allHps = profile.hardPulls ?? [];
+                      const manualApps = allHps.filter((h) => !h.fromReport);
+                      const reportHps = allHps.filter((h) => h.fromReport);
+                      const isSplitView =
+                        hpSnapshot.mode === 'per_bureau' ||
+                        (hpSnapshot.mode === 'none' && hpSplitDraft);
+                      const totalDated6m =
+                        hpSnapshot.dated6m.EX + hpSnapshot.dated6m.EQ + hpSnapshot.dated6m.TU;
+
+                      const formatHpChipLabel = (hp: HardPullRecord) => {
+                        const issuerText = hp.issuer
+                          ? `${getIssuerLabel(hp.issuer, lang)}${
+                              hp.kind === 'business' ? (en ? ' Biz' : ' 商卡') : ''
+                            }`
+                          : hp.label || (en ? 'Inquiry' : '查询');
+                        return `${issuerText} · ${hp.date} (${hp.bureau})`;
+                      };
+
+                      return (
+                        <div className="mt-2 rounded-lg border border-zinc-200/80 bg-zinc-50/75 px-2.5 py-2 text-xs tabular-nums space-y-2">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            {!isSplitView ? (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-zinc-500 shrink-0">
+                                  {en ? '6m HPs:' : '近半年 HP：'}
+                                </span>
+                                <div className="inline-flex items-center gap-1 rounded-md border border-zinc-300 bg-white px-1.5 py-0.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAdjustTotalHp(-1)}
+                                    disabled={hpSnapshot.total6m <= totalDated6m}
+                                    aria-label={en ? 'Decrease 6m HP total' : '减少近半年 HP 总数'}
+                                    className="w-6 h-6 sm:w-5 sm:h-5 rounded hover:bg-zinc-100 active:bg-zinc-200/70 text-zinc-600 disabled:opacity-30 inline-flex items-center justify-center font-medium transition-colors"
+                                  >
+                                    −
+                                  </button>
+                                  <span className="w-5 text-center font-semibold text-zinc-900">
+                                    {hpSnapshot.total6m}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleAdjustTotalHp(1)}
+                                    aria-label={en ? 'Increase 6m HP total' : '增加近半年 HP 总数'}
+                                    className="w-6 h-6 sm:w-5 sm:h-5 rounded hover:bg-zinc-100 active:bg-zinc-200/70 text-zinc-600 inline-flex items-center justify-center font-medium transition-colors"
+                                  >
+                                    +
+                                  </button>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => handleSwitchToSplitHp(activePrimary)}
+                                  className="px-2 py-1 sm:py-0.5 rounded-md border border-dashed border-zinc-200/90 hover:border-zinc-300 bg-white/70 hover:bg-white text-[11px] text-zinc-500 hover:text-zinc-800 transition-colors"
+                                >
+                                  {en ? 'Split by bureau ▾' : '按局细分 ▾'}
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-zinc-500 shrink-0">
+                                  {en ? '6m HPs:' : '各局半年 HP：'}
+                                </span>
+                                {(['EX', 'EQ', 'TU'] as const).map((bur) => {
+                                  const isPri = activePrimary.includes(bur);
+                                  return (
+                                    <div
+                                      key={bur}
+                                      title={
+                                        isPri
+                                          ? en
+                                            ? `${profile.state} primary bureau for ${selectedRuleSummary.label}`
+                                            : `${profile.state} 州 ${selectedRuleSummary.label} 主拉信用局`
+                                          : undefined
+                                      }
+                                      className={`inline-flex items-center gap-1 rounded-md border bg-white px-1.5 py-0.5 ${
+                                        isPri ? 'border-zinc-300' : 'border-zinc-200/80'
+                                      }`}
+                                    >
+                                      <span
+                                        className={`text-[11px] ${
+                                          isPri
+                                            ? 'font-semibold text-zinc-900'
+                                            : 'font-medium text-zinc-400'
+                                        }`}
+                                      >
+                                        {bur}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleAdjustBureauHp(bur, -1)}
+                                        disabled={hpSnapshot.hp6m[bur] <= hpSnapshot.dated6m[bur]}
+                                        aria-label={en ? `Decrease ${bur} 6m HP` : `减少 ${bur} 半年 HP`}
+                                        className="w-6 h-6 sm:w-5 sm:h-5 rounded hover:bg-zinc-100 active:bg-zinc-200/70 text-zinc-600 disabled:opacity-30 inline-flex items-center justify-center font-medium transition-colors"
+                                      >
+                                        −
+                                      </button>
+                                      <span className="w-4 text-center font-semibold text-zinc-900">
+                                        {hpSnapshot.hp6m[bur]}
+                                      </span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleAdjustBureauHp(bur, 1)}
+                                        aria-label={en ? `Increase ${bur} 6m HP` : `增加 ${bur} 半年 HP`}
+                                        className="w-6 h-6 sm:w-5 sm:h-5 rounded hover:bg-zinc-100 active:bg-zinc-200/70 text-zinc-600 inline-flex items-center justify-center font-medium transition-colors"
+                                      >
+                                        +
+                                      </button>
+                                    </div>
+                                  );
+                                })}
+                                {reportHps.length === 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={handleSwitchToTotalHp}
+                                    className="px-1.5 py-0.5 rounded text-[11px] text-zinc-400 hover:text-zinc-700 transition-colors"
+                                  >
+                                    {en ? 'Single total' : '合为总数'}
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            <div className="flex items-center gap-2 ml-auto">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const next = !unapprovedFormOpen;
+                                  setUnapprovedFormOpen(next);
+                                  if (next) {
+                                    setHpFormTarget(
+                                      selectedRuleSummary.issuer === 'Citi'
+                                        ? 'Citi_personal'
+                                        : 'USBank'
+                                    );
+                                    if (activePrimary[0]) setHpFormBureau(activePrimary[0]);
+                                    setHpFormDate(simDateYmd);
+                                  }
+                                }}
+                                className={`px-2 py-1 sm:py-0.5 rounded-md border text-[11px] font-medium transition-colors ${
+                                  unapprovedFormOpen
+                                    ? 'border-zinc-900 bg-zinc-900 text-white'
+                                    : 'border-zinc-200/90 bg-white hover:bg-zinc-100 text-zinc-700'
+                                }`}
+                              >
+                                {en ? '+ Unapproved App' : '+ 记未批申请'}
+                              </button>
+                              {hpSnapshot.hasAnyHpInput && (
+                                <button
+                                  type="button"
+                                  onClick={handleClearAllHps}
+                                  className="text-[11px] text-zinc-400 hover:text-rose-600 transition-colors"
+                                >
+                                  {en ? 'Clear' : '清空'}
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => setHpBarOpen(false)}
+                                className="px-2 py-1 sm:py-0.5 rounded-md bg-zinc-900 hover:bg-zinc-800 text-white text-[11px] font-medium transition-colors"
+                              >
+                                {en ? 'Done' : '完成'}
+                              </button>
+                            </div>
+                          </div>
+
+                          {unapprovedFormOpen && (
+                            <form
+                              onSubmit={handleAddUnapprovedApp}
+                              className="pt-1.5 border-t border-zinc-200/70 flex flex-wrap items-center gap-1.5"
+                            >
+                              <select
+                                aria-label={en ? 'Application issuer' : '未批申请银行'}
+                                value={hpFormTarget}
+                                onChange={(e) =>
+                                  setHpFormTarget(e.target.value as typeof hpFormTarget)
+                                }
+                                className="h-7 rounded-md border border-zinc-200/90 bg-white px-2 text-xs text-zinc-800 focus:outline-none focus:border-zinc-400"
+                              >
+                                <option value="Citi_personal">
+                                  {en ? 'Citi Personal (1/8 · 2/65)' : 'Citi 个人 (算入 1/8 · 2/65)'}
+                                </option>
+                                <option value="Citi_business">
+                                  {en ? 'Citi Business (1/95)' : 'Citi 商卡 (算入 1/95)'}
+                                </option>
+                                <option value="USBank">U.S. Bank</option>
+                                <option value="Chase">Chase</option>
+                                <option value="BoA">BoA</option>
+                                <option value="Other">{en ? 'Other Lender' : '其他机构'}</option>
+                              </select>
+                              <input
+                                type="date"
+                                aria-label={en ? 'Application / HP date' : '申请或 HP 日期'}
+                                value={hpFormDate}
+                                onChange={(e) => setHpFormDate(e.target.value)}
+                                className="h-7 rounded-md border border-zinc-200/90 bg-white px-1.5 text-xs text-zinc-800 focus:outline-none focus:border-zinc-400"
+                              />
+                              <select
+                                aria-label={en ? 'Pulled credit bureau' : '被拉信用局'}
+                                value={hpFormBureau}
+                                onChange={(e) => setHpFormBureau(e.target.value as Bureau)}
+                                className="h-7 rounded-md border border-zinc-200/90 bg-white px-2 text-xs text-zinc-800 focus:outline-none focus:border-zinc-400"
+                              >
+                                <option value="EX">EX</option>
+                                <option value="EQ">EQ</option>
+                                <option value="TU">TU</option>
+                              </select>
+                              <button
+                                type="submit"
+                                className="h-7 px-2.5 rounded-md bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-medium transition-colors"
+                              >
+                                {en ? 'Add' : '记录'}
+                              </button>
+                            </form>
+                          )}
+
+                          {manualApps.length > 0 && (
+                            <div className="pt-1 border-t border-zinc-200/60 flex flex-wrap items-center gap-1.5">
+                              <span className="text-[11px] text-zinc-400">
+                                {en ? 'Unapproved apps:' : '未批申请：'}
+                              </span>
+                              {manualApps.map((hp) => (
+                                <span
+                                  key={hp.id}
+                                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-zinc-200/90 text-[11px] text-zinc-700"
+                                >
+                                  <span>{formatHpChipLabel(hp)}</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteHardPull(hp.id)}
+                                    aria-label={en ? 'Remove record' : '删除记录'}
+                                    className="text-zinc-400 hover:text-rose-600"
+                                  >
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+
+                          {reportHps.length > 0 && (
+                            <div className="pt-1 border-t border-zinc-200/60 space-y-1">
+                              <div className="flex items-center justify-between gap-2 text-[11px] text-zinc-500">
+                                <span>
+                                  {en
+                                    ? `${reportHps.length} dated HP${
+                                        reportHps.length === 1 ? '' : 's'
+                                      } synced from credit report (auto-age with Sim Date)`
+                                    : `已从信报同步 ${reportHps.length} 条带日期 HP（随模拟日自动过期）`}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setShowReportHpDetails((v) => !v)}
+                                  className="text-zinc-700 hover:text-zinc-950 font-medium shrink-0"
+                                >
+                                  {showReportHpDetails
+                                    ? en
+                                      ? 'Hide ▴'
+                                      : '收起 ▴'
+                                    : en
+                                    ? 'Details ▾'
+                                    : '查看明细 ▾'}
+                                </button>
+                              </div>
+                              {showReportHpDetails && (
+                                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                                  {reportHps.map((hp) => (
+                                    <span
+                                      key={hp.id}
+                                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-white border border-zinc-200/80 text-[11px] text-zinc-600"
+                                    >
+                                      <span>{formatHpChipLabel(hp)}</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteHardPull(hp.id)}
+                                        aria-label={en ? 'Remove HP' : '移除该条 HP'}
+                                        className="text-zinc-400 hover:text-rose-600"
+                                      >
+                                        <X className="w-3 h-3" />
+                                      </button>
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
 
                   {selectedRuleSummary.alerts.length > 0 && (
                     <div className="mt-2 space-y-1 text-xs">
@@ -3112,7 +3642,7 @@ export const App: React.FC = () => {
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 flex-wrap text-xs mb-2">
+              <div className="flex items-center gap-2 flex-wrap text-xs mb-2 tabular-nums">
                 <span className="text-zinc-500">{en ? 'Primary Pull:' : '主力 Pull：'}</span>
                 {bureauAdvice.primary.map((b) => (
                   <span
@@ -3120,6 +3650,7 @@ export const App: React.FC = () => {
                     className="px-2 py-0.5 rounded bg-zinc-900 text-white font-medium tracking-tight"
                   >
                     {b}
+                    {hpSnapshot.mode === 'per_bureau' ? ` · ${hpSnapshot.hp6m[b]} HP` : ''}
                   </span>
                 ))}
                 {bureauAdvice.secondary.length > 0 && (
@@ -3131,6 +3662,7 @@ export const App: React.FC = () => {
                         className="px-2 py-0.5 rounded border border-zinc-200/80 text-zinc-600"
                       >
                         {b}
+                        {hpSnapshot.mode === 'per_bureau' ? ` · ${hpSnapshot.hp6m[b]} HP` : ''}
                       </span>
                     ))}
                   </>
