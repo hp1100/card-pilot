@@ -775,9 +775,9 @@ export const App: React.FC = () => {
     }
   };
 
-  const handleCopySyncCode = (scope: 'single' | 'all' = 'all') => {
-    if (scope === 'single') {
-      const player = store.activePlayer;
+  const handleCopySyncCode = (scope: 'P1' | 'P2' | 'single' | 'all' = 'all') => {
+    if (scope !== 'all') {
+      const player: 'P1' | 'P2' = scope === 'single' ? store.activePlayer : scope;
       const code = encodeSingleProfileSyncCode(store[player], player);
       copyTextToClipboard(code, () => {
         showTransientNotice(
@@ -973,16 +973,16 @@ export const App: React.FC = () => {
     void processUploadedFile(file);
   };
 
-  const handleExportJson = (scope: 'single' | 'all' = 'all') => {
+  const handleExportJson = (scope: 'P1' | 'P2' | 'single' | 'all' = 'all') => {
     const dateTag = formatYmd(new Date());
-    const payload =
-      scope === 'single'
-        ? buildSingleProfileBackupJson(store[store.activePlayer], store.activePlayer, dateTag)
-        : store;
-    const filename =
-      scope === 'single'
-        ? `card-pilot-${store.activePlayer.toLowerCase()}-${dateTag}.json`
-        : `card-pilot-p1-p2-${dateTag}.json`;
+    const singlePlayer: 'P1' | 'P2' | null =
+      scope === 'all' ? null : scope === 'single' ? store.activePlayer : scope;
+    const payload = singlePlayer
+      ? buildSingleProfileBackupJson(store[singlePlayer], singlePlayer, dateTag)
+      : store;
+    const filename = singlePlayer
+      ? `card-pilot-${singlePlayer.toLowerCase()}-${dateTag}.json`
+      : `card-pilot-p1-p2-${dateTag}.json`;
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -1352,22 +1352,25 @@ export const App: React.FC = () => {
               </button>
               {exportMenuOpen && (
                 <div className="absolute right-0 z-30 mt-1 w-56 rounded-lg border border-zinc-200/80 bg-white shadow-md py-1 text-xs tabular-nums">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExportMenuOpen(false);
-                      handleExportJson('single');
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-zinc-800 hover:bg-zinc-50 flex items-center justify-between gap-2"
-                  >
-                    <span className="inline-flex items-center gap-2 font-medium">
-                      <Download className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                      {en
-                        ? `Export ${store.activePlayer} Only (.json)`
-                        : `仅导出当前 ${store.activePlayer} 卡包 (.json)`}
-                    </span>
-                    <span className="text-[11px] text-zinc-400">({profile.cards.length})</span>
-                  </button>
+                  {(['P1', 'P2'] as const).map((pl) => (
+                    <button
+                      key={pl}
+                      type="button"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        handleExportJson(pl);
+                      }}
+                      className={`w-full px-3 py-1.5 text-left hover:bg-zinc-50 flex items-center justify-between gap-2 ${
+                        store.activePlayer === pl ? 'text-zinc-900 font-medium' : 'text-zinc-700'
+                      }`}
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Download className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                        {en ? `Export ${pl} Only (.json)` : `仅导出 ${pl} 卡包 (.json)`}
+                      </span>
+                      <span className="text-[11px] text-zinc-400">({store[pl].cards.length})</span>
+                    </button>
+                  ))}
                   <button
                     type="button"
                     onClick={() => {
@@ -1385,19 +1388,23 @@ export const App: React.FC = () => {
                     </span>
                   </button>
                   <div className="my-1 border-t border-zinc-100" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setExportMenuOpen(false);
-                      handleCopySyncCode('single');
-                    }}
-                    className="w-full px-3 py-1.5 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
-                  >
-                    <Copy className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                    {en
-                      ? `Copy ${store.activePlayer} Sync Code`
-                      : `仅复制 ${store.activePlayer} 单人同步码`}
-                  </button>
+                  {(['P1', 'P2'] as const).map((pl) => (
+                    <button
+                      key={`sync-${pl}`}
+                      type="button"
+                      onClick={() => {
+                        setExportMenuOpen(false);
+                        handleCopySyncCode(pl);
+                      }}
+                      className="w-full px-3 py-1.5 text-left text-zinc-700 hover:bg-zinc-50 flex items-center justify-between gap-2"
+                    >
+                      <span className="inline-flex items-center gap-2">
+                        <Copy className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                        {en ? `Copy ${pl} Sync Code` : `仅复制 ${pl} 同步码`}
+                      </span>
+                      <span className="text-[11px] text-zinc-400">({store[pl].cards.length})</span>
+                    </button>
+                  ))}
                   <button
                     type="button"
                     onClick={() => {
@@ -1769,21 +1776,27 @@ export const App: React.FC = () => {
                           <FileText className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
                           {en ? 'Import PDF / CSV / Paste' : '导入信报 PDF / CSV / 粘贴'}
                         </button>
-                        {profile.cards.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setWalletMenuOpen(false);
-                              handleExportJson('single');
-                            }}
-                            className="w-full px-3 py-2 sm:py-1.5 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
-                          >
-                            <Download className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                            {en
-                              ? `Export ${store.activePlayer} Only (.json)`
-                              : `仅导出 ${store.activePlayer} 卡包 (.json)`}
-                          </button>
-                        )}
+                        {(['P1', 'P2'] as const)
+                          .filter((pl) => store[pl].cards.length > 0 || pl === store.activePlayer)
+                          .map((pl) => (
+                            <button
+                              key={`m-exp-${pl}`}
+                              type="button"
+                              onClick={() => {
+                                setWalletMenuOpen(false);
+                                handleExportJson(pl);
+                              }}
+                              className="w-full px-3 py-2 sm:py-1.5 text-left text-zinc-700 hover:bg-zinc-50 flex items-center justify-between gap-2"
+                            >
+                              <span className="inline-flex items-center gap-2">
+                                <Download className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                                {en ? `Export ${pl} Only (.json)` : `仅导出 ${pl} 卡包 (.json)`}
+                              </span>
+                              <span className="text-[11px] text-zinc-400">
+                                ({store[pl].cards.length})
+                              </span>
+                            </button>
+                          ))}
                         {store.P1.cards.length + store.P2.cards.length > 0 && (
                           <button
                             type="button"
@@ -1797,21 +1810,22 @@ export const App: React.FC = () => {
                             {en ? 'Export P1 + P2 All (.json)' : '导出 P1 + P2 全部 (.json)'}
                           </button>
                         )}
-                        {profile.cards.length > 0 && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setWalletMenuOpen(false);
-                              handleCopySyncCode('single');
-                            }}
-                            className="w-full px-3 py-2 sm:py-1.5 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
-                          >
-                            <Copy className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-                            {en
-                              ? `Copy ${store.activePlayer} Sync Code`
-                              : `复制 ${store.activePlayer} 单人同步码`}
-                          </button>
-                        )}
+                        {(['P1', 'P2'] as const)
+                          .filter((pl) => store[pl].cards.length > 0)
+                          .map((pl) => (
+                            <button
+                              key={`m-sync-${pl}`}
+                              type="button"
+                              onClick={() => {
+                                setWalletMenuOpen(false);
+                                handleCopySyncCode(pl);
+                              }}
+                              className="w-full px-3 py-2 sm:py-1.5 text-left text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-2"
+                            >
+                              <Copy className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+                              {en ? `Copy ${pl} Sync Code` : `仅复制 ${pl} 同步码`}
+                            </button>
+                          ))}
                         {store.P1.cards.length > 0 && store.P2.cards.length > 0 && (
                           <button
                             type="button"
