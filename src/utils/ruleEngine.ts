@@ -2467,6 +2467,16 @@ export function buildUserCardFromNameAndDate(
   };
 }
 
+function pickMoreSpecificDate(a?: string, b?: string): string | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  if (a.slice(0, 7) === b.slice(0, 7)) {
+    if (a.endsWith('-01') && !b.endsWith('-01')) return b;
+    if (b.endsWith('-01') && !a.endsWith('-01')) return a;
+  }
+  return a;
+}
+
 export function mergeImportedCards(existing: UserCard[], incoming: UserCard[]): UserCard[] {
   const result = existing.map((c) => ({ ...c }));
   const claimedUnidentifiedMatch = new Set<number>();
@@ -2477,10 +2487,12 @@ export function mergeImportedCards(existing: UserCard[], incoming: UserCard[]): 
         ex.openedDate === inc.openedDate &&
         ((ex.catalogId && inc.catalogId && ex.catalogId === inc.catalogId) ||
           ex.name.toLowerCase() === inc.name.toLowerCase()) &&
-        ex.annualFee === inc.annualFee
+        ex.annualFee === inc.annualFee &&
+        !claimedUnidentifiedMatch.has(result.indexOf(ex))
     );
 
-    // If incoming is a generic credit-report tradeline, avoid duplicating an already-named card from the same issuer & open date/month
+    // If incoming is a generic credit-report tradeline (or existing is generic), deduplicate across separate EX/EQ/TU PDF uploads
+    // even when one bureau reports month-only (YYYY-MM-01) and another reports exact day (YYYY-MM-DD)!
     if (matchIdx < 0 && inc.unidentified && !inc.catalogId) {
       const incMonth = inc.openedDate.slice(0, 7);
       const incIsFirstOfMonth = inc.openedDate.endsWith('-01');
@@ -2489,22 +2501,39 @@ export function mergeImportedCards(existing: UserCard[], incoming: UserCard[]): 
           !claimedUnidentifiedMatch.has(idx) &&
           ex.issuer === inc.issuer &&
           (ex.openedDate === inc.openedDate ||
-            (incIsFirstOfMonth && ex.openedDate.slice(0, 7) === incMonth)) &&
-          (ex.kind === inc.kind || (ex.kind === 'personal' && inc.kind === 'personal'))
+            ((incIsFirstOfMonth || ex.openedDate.endsWith('-01')) &&
+              ex.openedDate.slice(0, 7) === incMonth)) &&
+          (ex.kind === inc.kind || (ex.kind === 'personal' && inc.kind === 'personal')) &&
+          // Don't merge two named distinct Amex slot cards, but allow unidentified Amex tradelines across bureaus
+          !(ex.catalogId && ex.amexSlot && inc.amexSlot && ex.amexSlot !== inc.amexSlot)
       );
       if (matchIdx >= 0) {
         claimedUnidentifiedMatch.add(matchIdx);
+        const curEx = result[matchIdx];
+        const betterDate = pickMoreSpecificDate(curEx.openedDate, inc.openedDate) ?? curEx.openedDate;
+        const betterClosedDate = pickMoreSpecificDate(curEx.closedDate, inc.closedDate);
+        const upgradedAmexSlot =
+          !curEx.catalogId && (curEx.amexSlot === 'charge' || inc.amexSlot === 'charge')
+            ? 'charge'
+            : curEx.amexSlot ?? inc.amexSlot;
         result[matchIdx] = {
-          ...result[matchIdx],
-          closed: Boolean(result[matchIdx].closed || inc.closed),
-          closedDate: inc.closedDate ?? result[matchIdx].closedDate,
+          ...curEx,
+          openedDate: betterDate,
+          ...(upgradedAmexSlot ? { amexSlot: upgradedAmexSlot } : {}),
+          ...(upgradedAmexSlot === 'charge' && curEx.unidentified && curEx.issuer === 'Amex'
+            ? { name: 'Amex 签账卡 (信报导入)' }
+            : {}),
+          closed: Boolean(curEx.closed || inc.closed),
+          ...(betterClosedDate ? { closedDate: betterClosedDate } : {}),
         };
         continue;
       }
     }
 
-    // Conversely, if existing has a generic unidentified tradeline and incoming has the specific named card on the same date, upgrade it
-    if (matchIdx < 0 && !inc.unidentified && inc.catalogId) {
+    // Conversely, if existing has a generic unidentified tradeline and incoming has the specific named card on the same date/month, upgrade it
+    if (matchIdx < 0 && !inc.unidentified && (inc.catalogId || inc.issuer !== 'Other')) {
+      const incMonth = inc.openedDate.slice(0, 7);
+      const incIsFirstOfMonth = inc.openedDate.endsWith('-01');
       matchIdx = result.findIndex(
         (ex, idx) =>
           !claimedUnidentifiedMatch.has(idx) &&
@@ -2512,26 +2541,33 @@ export function mergeImportedCards(existing: UserCard[], incoming: UserCard[]): 
           !ex.catalogId &&
           ex.issuer === inc.issuer &&
           (ex.openedDate === inc.openedDate ||
-            (ex.openedDate.endsWith('-01') &&
-              ex.openedDate.slice(0, 7) === inc.openedDate.slice(0, 7)))
+            ((ex.openedDate.endsWith('-01') || incIsFirstOfMonth) &&
+              ex.openedDate.slice(0, 7) === incMonth))
       );
       if (matchIdx >= 0) {
         claimedUnidentifiedMatch.add(matchIdx);
+        const curEx = result[matchIdx];
+        const betterDate = pickMoreSpecificDate(inc.openedDate, curEx.openedDate) ?? inc.openedDate;
+        const betterClosedDate = pickMoreSpecificDate(inc.closedDate, curEx.closedDate);
         result[matchIdx] = {
           ...inc,
-          id: result[matchIdx].id,
-          closed: Boolean(result[matchIdx].closed || inc.closed),
-          closedDate: inc.closedDate ?? result[matchIdx].closedDate,
+          id: curEx.id,
+          openedDate: betterDate,
+          closed: Boolean(curEx.closed || inc.closed),
+          ...(betterClosedDate ? { closedDate: betterClosedDate } : {}),
         };
         continue;
       }
     }
 
     if (matchIdx >= 0) {
+      claimedUnidentifiedMatch.add(matchIdx);
+      const curEx = result[matchIdx];
+      const betterClosedDate = pickMoreSpecificDate(curEx.closedDate, inc.closedDate);
       result[matchIdx] = {
-        ...result[matchIdx],
-        closed: Boolean(result[matchIdx].closed || inc.closed),
-        closedDate: inc.closedDate ?? result[matchIdx].closedDate,
+        ...curEx,
+        closed: Boolean(curEx.closed || inc.closed),
+        ...(betterClosedDate ? { closedDate: betterClosedDate } : {}),
       };
     } else {
       result.push(inc);

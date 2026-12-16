@@ -1492,12 +1492,12 @@ export const App: React.FC = () => {
                       : '点击或拖入信报 PDF（三大局 / AnnualCreditReport）或 JSON / CSV 卡表'}
                   </span>
                 </div>
-                <div className="mt-0.5 text-[11px] text-zinc-500 flex items-center gap-1">
-                  <Lock className="w-3 h-3 text-zinc-400 shrink-0" />
+                <div className="mt-0.5 text-[11px] text-zinc-500 flex items-start sm:items-center gap-1 leading-snug">
+                  <Lock className="w-3 h-3 text-zinc-400 shrink-0 mt-0.5 sm:mt-0" />
                   <span>
                     {en
-                      ? '100% offline in browser RAM — never uploaded. Auto-ignores account #s/limits & skips loans/HPs.'
-                      : '100% 浏览器本地离线解析，绝不上传服务器；自动丢弃卡号/额度并过滤房贷、车贷与 Hard Pull'}
+                      ? '100% offline in browser RAM · Official bureau PDFs only list bank codes (5/24 works right away; tap "Pick Card" for fees/family rules, or paste Credit Karma for card names).'
+                      : '100% 本地离线解析，绝不上传 · 官方信报 PDF 仅含银行代码（5/24 即刻算准，点「选具体卡种」可补全年费与互斥；粘贴 Credit Karma 网页可直出卡名）'}
                   </span>
                 </div>
               </div>
@@ -1922,6 +1922,25 @@ export const App: React.FC = () => {
                             ))}
                           </div>
                         )}
+                        {dropdownOpen &&
+                          suggestions.length === 0 &&
+                          query.trim().length > 0 &&
+                          !pickedCatalog && (
+                            <div className="absolute z-20 mt-1 w-full bg-white border border-zinc-200/80 rounded-lg shadow-md px-3 py-2 text-xs text-zinc-600 flex items-center justify-between gap-2">
+                              <span className="leading-snug">
+                                {en
+                                  ? `Not in built-in catalog? Pick open date & tap "+ Add" to count "${query.trim()}" as a custom card.`
+                                  : `未在内置库找到？选好日期与类型后直接点「+ 添加」，即可将「${query.trim()}」作为自定义卡计入。`}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => setDropdownOpen(false)}
+                                className="shrink-0 text-[11px] font-medium text-zinc-900 hover:underline"
+                              >
+                                {en ? 'OK' : '知道了'}
+                              </button>
+                            </div>
+                          )}
                       </div>
 
                       <button
@@ -2393,22 +2412,103 @@ export const App: React.FC = () => {
                                   )
                                 )}
                                 {card.unidentified && !card.catalogId && (() => {
-                                  const issuerCandidates =
-                                    card.issuer !== 'Other'
-                                      ? CARD_CATALOG.filter((c) => c.issuer === card.issuer).sort(
-                                          (a, b) => {
-                                            if (card.issuer === 'Amex' && card.amexSlot) {
-                                              const aMatch = a.amexSlot === card.amexSlot ? 0 : 1;
-                                              const bMatch = b.amexSlot === card.amexSlot ? 0 : 1;
-                                              if (aMatch !== bMatch) return aMatch - bMatch;
-                                            }
-                                            return 0;
+                                  const issuerName = getIssuerLabel(card.issuer, lang);
+                                  const candidateGroups: { label: string; items: CatalogCard[] }[] = [];
+
+                                  if (card.issuer === 'Amex') {
+                                    const amexAll = CARD_CATALOG.filter((c) => c.issuer === 'Amex');
+                                    const pCharge = amexAll.filter(
+                                      (c) => c.kind === 'personal' && c.amexSlot === 'charge'
+                                    );
+                                    const pCredit = amexAll.filter(
+                                      (c) => c.kind === 'personal' && c.amexSlot !== 'charge'
+                                    );
+                                    const biz = amexAll.filter((c) => c.kind === 'business');
+                                    const firstGroup =
+                                      card.amexSlot === 'charge'
+                                        ? {
+                                            label: en
+                                              ? 'Amex · Personal Charge'
+                                              : 'Amex · 个人签账卡 (Charge)',
+                                            items: pCharge,
                                           }
-                                        )
-                                      : [
-                                          ...CARD_CATALOG.filter((c) => c.issuer === 'Other'),
-                                          ...CARD_CATALOG.filter((c) => c.issuer !== 'Other'),
-                                        ];
+                                        : {
+                                            label: en
+                                              ? 'Amex · Personal Credit'
+                                              : 'Amex · 个人信用卡 (Credit)',
+                                            items: pCredit,
+                                          };
+                                    const secondGroup =
+                                      card.amexSlot === 'charge'
+                                        ? {
+                                            label: en
+                                              ? 'Amex · Personal Credit'
+                                              : 'Amex · 个人信用卡 (Credit)',
+                                            items: pCredit,
+                                          }
+                                        : {
+                                            label: en
+                                              ? 'Amex · Personal Charge'
+                                              : 'Amex · 个人签账卡 (Charge)',
+                                            items: pCharge,
+                                          };
+                                    candidateGroups.push(firstGroup, secondGroup, {
+                                      label: en ? 'Amex · Business' : 'Amex · 商业卡',
+                                      items: biz,
+                                    });
+                                  } else if (card.issuer !== 'Other') {
+                                    const sameIssuer = CARD_CATALOG.filter(
+                                      (c) => c.issuer === card.issuer
+                                    );
+                                    const personal = sameIssuer.filter((c) => c.kind === 'personal');
+                                    const biz = sameIssuer.filter((c) => c.kind === 'business');
+                                    if (card.kind === 'business') {
+                                      if (biz.length > 0) {
+                                        candidateGroups.push({
+                                          label: en
+                                            ? `${issuerName} · Business`
+                                            : `${issuerName} · 商业卡`,
+                                          items: biz,
+                                        });
+                                      }
+                                      if (personal.length > 0) {
+                                        candidateGroups.push({
+                                          label: en
+                                            ? `${issuerName} · Personal`
+                                            : `${issuerName} · 个人卡`,
+                                          items: personal,
+                                        });
+                                      }
+                                    } else {
+                                      if (personal.length > 0) {
+                                        candidateGroups.push({
+                                          label: en
+                                            ? `${issuerName} · Personal`
+                                            : `${issuerName} · 个人卡`,
+                                          items: personal,
+                                        });
+                                      }
+                                      if (biz.length > 0) {
+                                        candidateGroups.push({
+                                          label: en
+                                            ? `${issuerName} · Business`
+                                            : `${issuerName} · 商业卡`,
+                                          items: biz,
+                                        });
+                                      }
+                                    }
+                                  } else {
+                                    candidateGroups.push(
+                                      {
+                                        label: en ? 'Other Issuers' : '其他常见卡',
+                                        items: CARD_CATALOG.filter((c) => c.issuer === 'Other'),
+                                      },
+                                      {
+                                        label: en ? 'Major Issuers' : '九大发卡行',
+                                        items: CARD_CATALOG.filter((c) => c.issuer !== 'Other'),
+                                      }
+                                    );
+                                  }
 
                                   return (
                                     <span className="relative overflow-hidden inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded border border-amber-200/90 bg-amber-50 text-amber-800 text-[10px] font-medium hover:bg-amber-100/80 transition-colors">
@@ -2431,10 +2531,14 @@ export const App: React.FC = () => {
                                             ? `Select exact ${getIssuerLabel(card.issuer, 'en')} card…`
                                             : `选择具体 ${getIssuerLabel(card.issuer, 'zh')} 卡种（补全年费与家族互斥）…`}
                                         </option>
-                                        {issuerCandidates.map((cand) => (
-                                          <option key={cand.id} value={cand.id}>
-                                            {getCatalogCardName(cand, lang)} (${cand.annualFee})
-                                          </option>
+                                        {candidateGroups.map((grp) => (
+                                          <optgroup key={grp.label} label={grp.label}>
+                                            {grp.items.map((cand) => (
+                                              <option key={cand.id} value={cand.id}>
+                                                {getCatalogCardName(cand, lang)} (${cand.annualFee})
+                                              </option>
+                                            ))}
+                                          </optgroup>
                                         ))}
                                       </select>
                                     </span>

@@ -8,10 +8,59 @@ interface PositionedSpan {
   x: number;
   endX: number;
   y: number;
+  fontSize: number;
 }
 
 const PDF_COLUMN_HEADER_RE =
-  /^(?:date\s+opened|open\s+date|opened|date\s+closed|closed\s+date|account\s+type|type\s+of\s+account|loan\s+type|responsibility|account\s+ownership|owner|whose\s+account|ecoa|status|account\s+status|payment\s+status|pay\s+status|condition|terms|account\s+terms|credit\s+limit|high\s+balance|highest\s+balance|high\s+credit|balance|first\s+reported|date\s+reported|last\s+reported|status\s+updated|date\s+updated|last\s+payment|monthly\s+payment|account\s+(?:number|#))$/i;
+  /^(?:account\s+name|name|creditor(?:\s+name)?|lender|subscriber|credit\s+grantor|account(?:\s+(?:number|#))?|date\s+opened|open(?:ed)?\s+date|opened|account\s+opened|date\s+closed|closed\s+date|account\s+closed|open\s*\/\s*closed|account\s+type|type\s+of\s+account|loan\s+type(?:\s*\/\s*terms)?|type|portfolio\s+type|industry|kind\s+of\s+business|responsibility|account\s+ownership|account\s+owner|association\s+to\s+account|owner|whose\s+account|ecoa|status|current\s+status|account\s+status|payment\s+status|pay\s+status|condition|date\s+of\s+status|status\s+updated|terms?|term\s+duration|terms\s+frequency|loan\s+terms|account\s+terms|credit\s+limit(?:\s*\/\s*original\s+amount)?|high\s+credit(?:\s*\/\s*credit\s+limit)?|high(?:est)?\s+balance|original\s+(?:amount|balance|creditor)|company\s+sold|credit\s+usage|current\s+balance|recent\s+balance|balance(?:\s+updated|\s+amount)?|past\s+due(?:\s+amount)?|first\s+reported|reported\s+since|date\s+reported|last\s+reported|date\s+updated|verified|date\s+verified|last\s+activity|date\s+of\s+last\s+(?:activity|payment)|date\s+of\s+(?:request|inquiry)|last\s+payment(?:\s+made|\s+date)?|payment\s+received|recent\s+payment|scheduled\s+payment(?:\s+amount)?|payment\s+amount|monthly(?:\s+payment)?|months\s+reviewed|pay(?:ment)?\s+history|prior\s+paying\s+history|remarks?|comments?|your\s+statement)$/i;
+
+const STATUS_LIKE_HEADER_RE =
+  /^(?:open\s*\/\s*closed|status|current\s+status|account\s+status|payment\s+status|pay\s+status|condition|remarks?|comments?)$/i;
+
+function isFieldHeaderSpan(spanText: string, prevUnpairedHeaderLabel: string | null = null): boolean {
+  const trimmed = spanText.trim();
+  if (!trimmed) return false;
+  const hasColon = trimmed.endsWith(':');
+  const clean = trimmed.replace(/:$/, '').trim();
+  if (!clean) return false;
+
+  // Colon-qualified labels that are ambiguous without a colon (e.g. "Current: $8,060" vs "Status: Current")
+  if (hasColon && /^(?:current|closed|notes?|paid|date)$/i.test(clean)) {
+    return true;
+  }
+
+  // TransUnion short row "Opened | 03/21 | Closed | 03/21 | Verified | 04/21":
+  // Bare "Closed" or "Notes" or "Paid" is a header ONLY when NOT acting as the value of a preceding status header
+  if (!hasColon && /^(?:closed|notes|paid)$/i.test(clean)) {
+    if (prevUnpairedHeaderLabel && STATUS_LIKE_HEADER_RE.test(prevUnpairedHeaderLabel)) {
+      return false;
+    }
+    return true;
+  }
+
+  return PDF_COLUMN_HEADER_RE.test(clean);
+}
+
+function shouldJoinWithoutSpace(prev: PositionedSpan, cur: PositionedSpan, gap: number): boolean {
+  const tightThreshold = Math.max(2.0, prev.fontSize * 0.21);
+  if (gap < tightThreshold) return true;
+  if (prev.text.endsWith('-')) return true;
+  // Dates & N/A split around slashes in Chromium/Skia PDF exports (e.g. "03/" + "21", "11/" + "17/" + "2022", "N/" + "A")
+  if (prev.text.endsWith('/') && /^(?:\d{1,4}|A\b)/i.test(cur.text)) return true;
+  if (cur.text.startsWith('/') && /(?:\d|\bN)$/i.test(prev.text)) return true;
+  return false;
+}
+
+function cleanupKerningArtifacts(text: string): string {
+  return (
+    text
+      // Collapse date slash gaps: "11/ 17/ 2022" -> "11/17/2022", "03/ 21" -> "03/21"
+      .replace(/\b(\d{1,4})\s*\/\s*(\d{1,4})(?:\s*\/\s*(\d{2,4}))?\b/g, (_m, a, b, c) =>
+        c ? `${a}/${b}/${c}` : `${a}/${b}`
+      )
+      .replace(/\bN\s*\/\s*A\b/gi, 'N/A')
+  );
+}
 
 function mergeRowSpans(spans: PositionedSpan[]): PositionedSpan[] {
   if (spans.length === 0) return [];
@@ -22,30 +71,33 @@ function mergeRowSpans(spans: PositionedSpan[]): PositionedSpan[] {
     const cur = sorted[i];
     const prev = merged[merged.length - 1];
     const gap = cur.x - prev.endX;
-    if (gap <= 16) {
-      const sep = gap < 1.2 || prev.text.endsWith('-') ? '' : ' ';
-      prev.text = `${prev.text}${sep}${cur.text}`.trim();
+    const maxCellGap = Math.max(15, prev.fontSize * 1.4);
+    const twoSeparateHeaders =
+      gap >= 2.2 && isFieldHeaderSpan(prev.text) && isFieldHeaderSpan(cur.text);
+
+    if (gap <= maxCellGap && !twoSeparateHeaders) {
+      const noSpace = shouldJoinWithoutSpace(prev, cur, gap);
+      const sep = noSpace ? '' : ' ';
+      prev.text = cleanupKerningArtifacts(`${prev.text}${sep}${cur.text}`.trim());
       prev.endX = Math.max(prev.endX, cur.endX);
+      prev.fontSize = Math.max(prev.fontSize, cur.fontSize);
     } else {
-      merged.push({ ...cur });
+      merged.push({ ...cur, text: cleanupKerningArtifacts(cur.text) });
     }
   }
   return merged;
 }
 
-export async function extractTextFromPdfFile(file: File): Promise<string> {
-  const [pdfjs, workerModule] = await Promise.all([
-    import('pdfjs-dist'),
-    import('pdfjs-dist/build/pdf.worker.min.mjs?url'),
-  ]);
+export async function extractTextFromPdfBytes(data: Uint8Array): Promise<string> {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
 
-  if (!pdfjs.GlobalWorkerOptions.workerSrc) {
+  if (typeof window !== 'undefined' && !pdfjs.GlobalWorkerOptions.workerSrc) {
+    const workerModule = await import('pdfjs-dist/legacy/build/pdf.worker.min.mjs?url');
     pdfjs.GlobalWorkerOptions.workerSrc = workerModule.default;
   }
 
-  const buffer = await file.arrayBuffer();
   const loadingTask = pdfjs.getDocument({
-    data: new Uint8Array(buffer),
+    data: new Uint8Array(data),
     useSystemFonts: true,
   });
 
@@ -65,8 +117,15 @@ export async function extractTextFromPdfFile(file: File): Promise<string> {
         const tx = item.transform;
         const x = typeof tx?.[4] === 'number' ? tx[4] : 0;
         const y = typeof tx?.[5] === 'number' ? tx[5] : 0;
-        const width = typeof item.width === 'number' && item.width > 0 ? item.width : text.length * 5;
-        rawSpans.push({ text, x, endX: x + width, y });
+        const fontSize =
+          Array.isArray(tx) && typeof tx[0] === 'number' && typeof tx[1] === 'number'
+            ? Math.max(6, Math.hypot(tx[0], tx[1]))
+            : 10;
+        const width =
+          typeof item.width === 'number' && item.width > 0
+            ? item.width
+            : text.length * (fontSize * 0.52);
+        rawSpans.push({ text, x, endX: x + width, y, fontSize });
       }
 
       // Group spans onto visual rows (top-to-bottom: higher Y is higher on PDF page)
@@ -75,7 +134,7 @@ export async function extractTextFromPdfFile(file: File): Promise<string> {
       const visualRows: { y: number; cols: PositionedSpan[] }[] = [];
       for (const sp of rawSpans) {
         const lastRow = visualRows[visualRows.length - 1];
-        if (lastRow && Math.abs(lastRow.y - sp.y) <= 3.5) {
+        if (lastRow && Math.abs(lastRow.y - sp.y) <= 3.8) {
           lastRow.cols.push(sp);
         } else {
           visualRows.push({ y: sp.y, cols: [sp] });
@@ -87,48 +146,124 @@ export async function extractTextFromPdfFile(file: File): Promise<string> {
         cols: mergeRowSpans(r.cols),
       }));
 
+      // Track spans already consumed by vertical header->value pairing from the row above
+      const consumed: Set<number>[] = normalizedRows.map(() => new Set<number>());
       const pageLines: string[] = [];
+
       for (let r = 0; r < normalizedRows.length; r++) {
         const row = normalizedRows[r];
-        const headerCount = row.cols.filter((c) =>
-          PDF_COLUMN_HEADER_RE.test(c.text.replace(/:$/, ''))
-        ).length;
 
-        // X-coordinate aligned pairing for multi-column header+value tables (handles blank middle columns!)
-        if (
-          row.cols.length >= 2 &&
-          headerCount >= 2 &&
-          r + 1 < normalizedRows.length &&
-          Math.abs(row.y - normalizedRows[r + 1].y) <= 26
-        ) {
-          const valRow = normalizedRows[r + 1];
-          const valHeaderCount = valRow.cols.filter((c) =>
-            PDF_COLUMN_HEADER_RE.test(c.text.replace(/:$/, ''))
-          ).length;
+        // Collect candidate rows within 19pt below `row` (covers 8–18pt table rows including intermediate badges like y=592 between y=598 and y=587, while never jumping 24pt+ paragraph breaks into the next tradeline!)
+        const belowRowIndices: number[] = [];
+        for (let nr = r + 1; nr < normalizedRows.length; nr++) {
+          if (row.y - normalizedRows[nr].y > 19) break;
+          belowRowIndices.push(nr);
+        }
 
-          if (valHeaderCount === 0 && valRow.cols.length >= 1) {
-            for (const vCol of valRow.cols) {
-              let bestHeader: PositionedSpan | null = null;
-              let bestDist = Infinity;
-              for (const hCol of row.cols) {
-                const dist = Math.abs(vCol.x - hCol.x);
-                if (dist < bestDist) {
-                  bestDist = dist;
-                  bestHeader = hCol;
-                }
-              }
-              if (bestHeader && bestDist <= 55) {
-                pageLines.push(`${bestHeader.text.replace(/:$/, '')}: ${vCol.text}`);
-              } else {
-                pageLines.push(vCol.text);
+        const findVerticalMatchForCol = (col: PositionedSpan, label: string) => {
+          for (const nr of belowRowIndices) {
+            const candRow = normalizedRows[nr];
+            let bestIdx = -1;
+            let bestDist = Infinity;
+            for (let vIdx = 0; vIdx < candRow.cols.length; vIdx++) {
+              if (consumed[nr].has(vIdx)) continue;
+              const vCol = candRow.cols[vIdx];
+              if (vCol.x < col.x - 18) continue;
+              const dist = Math.abs(vCol.x - col.x);
+              if (dist <= 58 && dist < bestDist) {
+                bestDist = dist;
+                bestIdx = vIdx;
               }
             }
-            r++;
+            if (bestIdx >= 0) {
+              const vCol = candRow.cols[bestIdx];
+              // If the very first X-aligned cell below `col` is ANOTHER header, `col` had a blank value!
+              if (isFieldHeaderSpan(vCol.text, label)) {
+                return null;
+              }
+              return { nr, vIdx: bestIdx, vCol, dist: bestDist };
+            }
+          }
+          return null;
+        };
+
+        const unpairedHeaders: { colIdx: number; span: PositionedSpan; label: string }[] = [];
+        const rowSegments: string[] = [];
+
+        let cIdx = 0;
+        while (cIdx < row.cols.length) {
+          if (consumed[r].has(cIdx)) {
+            cIdx++;
             continue;
+          }
+
+          const col = row.cols[cIdx];
+          const prevUnpairedLabel =
+            unpairedHeaders.length > 0 ? unpairedHeaders[unpairedHeaders.length - 1].label : null;
+
+          if (!isFieldHeaderSpan(col.text, prevUnpairedLabel)) {
+            rowSegments.push(col.text);
+            cIdx++;
+            continue;
+          }
+
+          const label = col.text.replace(/:$/, '').trim();
+          const vertPeek = findVerticalMatchForCol(col, label);
+          const hasDirectVerticalValue = vertPeek !== null && vertPeek.dist <= 14;
+
+          // Find next unconsumed span on the same row
+          let nextSameRowIdx = cIdx + 1;
+          while (nextSameRowIdx < row.cols.length && consumed[r].has(nextSameRowIdx)) {
+            nextSameRowIdx++;
+          }
+          const rightSpan = nextSameRowIdx < row.cols.length ? row.cols[nextSameRowIdx] : null;
+          const horizGap = rightSpan ? rightSpan.x - col.endX : Infinity;
+          const hasHeaderAfterRightSpan =
+            rightSpan !== null &&
+            row.cols
+              .slice(nextSameRowIdx + 1)
+              .some((later, offset) => !consumed[r].has(nextSameRowIdx + 1 + offset) && isFieldHeaderSpan(later.text, null));
+          const preferVerticalOverFarMargin =
+            hasDirectVerticalValue &&
+            horizGap > 38 &&
+            !hasHeaderAfterRightSpan &&
+            unpairedHeaders.length >= 1;
+
+          // Pair horizontally if rightSpan is a value (not another header), within normal 2-column distance,
+          // and NOT a far-right margin sidebar at the end of a multi-column vertical header row
+          if (
+            rightSpan &&
+            !isFieldHeaderSpan(rightSpan.text, label) &&
+            horizGap <= 195 &&
+            !preferVerticalOverFarMargin
+          ) {
+            rowSegments.push(`${label}: ${rightSpan.text}`);
+            cIdx = nextSameRowIdx + 1;
+            continue;
+          }
+
+          // Otherwise hold header for vertical X-aligned pairing
+          unpairedHeaders.push({ colIdx: cIdx, span: col, label });
+          cIdx++;
+        }
+
+        if (rowSegments.length > 0) {
+          for (const seg of rowSegments) {
+            pageLines.push(seg);
           }
         }
 
-        pageLines.push(row.cols.map((c) => c.text).join('\t'));
+        if (unpairedHeaders.length > 0) {
+          for (const h of unpairedHeaders) {
+            const match = findVerticalMatchForCol(h.span, h.label);
+            if (match) {
+              consumed[match.nr].add(match.vIdx);
+              pageLines.push(`${h.label}: ${match.vCol.text}`);
+            } else {
+              pageLines.push(`${h.label}:`);
+            }
+          }
+        }
       }
 
       pageOutputs.push(pageLines.join('\n'));
@@ -138,4 +273,9 @@ export async function extractTextFromPdfFile(file: File): Promise<string> {
   }
 
   return pageOutputs.join('\n');
+}
+
+export async function extractTextFromPdfFile(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  return extractTextFromPdfBytes(new Uint8Array(buffer));
 }
