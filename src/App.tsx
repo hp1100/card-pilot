@@ -16,14 +16,25 @@ import {
   Upload,
   X,
 } from 'lucide-react';
-import { CARD_CATALOG, ISSUER_BADGE_COLORS, ISSUER_LABELS } from './data/cardCatalog';
-import { getBureauAdvice, isChaseMostlyExOnly, US_STATES } from './data/stateBureauData';
+import {
+  CARD_CATALOG,
+  getCatalogCardName,
+  getIssuerLabel,
+  ISSUER_BADGE_COLORS,
+} from './data/cardCatalog';
+import {
+  getBureauAdvice,
+  getStateDisplayName,
+  isChaseMostlyExOnly,
+  US_STATES,
+} from './data/stateBureauData';
 import type {
   AmexSlotType,
   AppStorage,
   CardKind,
   CatalogCard,
   IssuerId,
+  Language,
   ProfileData,
   RuleStatus,
   UserCard,
@@ -36,6 +47,8 @@ import {
   findCatalogCardByText,
   formatYmd,
   get524DropDates,
+  getUserCardDisplayName,
+  getUserCardDowngrade,
   inferIssuerFromName,
   isCardIn524,
   mergeImportedCards,
@@ -43,6 +56,7 @@ import {
 } from './utils/ruleEngine';
 
 const STORAGE_KEY = 'card_pilot_v1';
+const LANG_STORAGE_KEY = 'card_pilot_lang_v1';
 const LEGACY_LOCAL_SEED_KEY = 'card_pilot_user_seed_20261215_v2';
 const FEE_BANNER_DISMISS_KEY = 'card_pilot_fee_banner_dismissed_v1';
 
@@ -218,9 +232,20 @@ function migrateProfileCards(cards: UserCard[]): UserCard[] {
   });
 }
 
+function loadInitialLanguage(): Language {
+  try {
+    const urlLang = new URLSearchParams(window.location.search).get('lang');
+    if (urlLang === 'en' || urlLang === 'zh') return urlLang;
+    const saved = localStorage.getItem(LANG_STORAGE_KEY);
+    if (saved === 'en' || saved === 'zh') return saved;
+  } catch {
+    // Ignore storage/URL errors
+  }
+  return 'zh';
+}
+
 function loadInitialStorage(): AppStorage {
   try {
-    // Automatically wipe any previously pre-seeded test data once
     if (localStorage.getItem(LEGACY_LOCAL_SEED_KEY)) {
       localStorage.removeItem(LEGACY_LOCAL_SEED_KEY);
       localStorage.removeItem(STORAGE_KEY);
@@ -284,27 +309,33 @@ function buildSampleCards(today = new Date()): UserCard[] {
   });
 }
 
-const STATUS_STYLES: Record<RuleStatus, { dot: string; badge: string; text: string }> = {
-  ok: {
-    dot: 'bg-emerald-500',
-    badge: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
-    text: '可申',
-  },
-  warn: {
-    dot: 'bg-amber-500',
-    badge: 'bg-amber-50 text-amber-700 border-amber-200/80',
-    text: '留意',
-  },
-  blocked: {
-    dot: 'bg-rose-500',
-    badge: 'bg-rose-50 text-rose-700 border-rose-200/80',
-    text: '受限',
-  },
-};
+function getStatusStyles(
+  lang: Language
+): Record<RuleStatus, { dot: string; badge: string; text: string }> {
+  const en = lang === 'en';
+  return {
+    ok: {
+      dot: 'bg-emerald-500',
+      badge: 'bg-emerald-50 text-emerald-700 border-emerald-200/80',
+      text: en ? 'Clear' : '可申',
+    },
+    warn: {
+      dot: 'bg-amber-500',
+      badge: 'bg-amber-50 text-amber-700 border-amber-200/80',
+      text: en ? 'Watch' : '留意',
+    },
+    blocked: {
+      dot: 'bg-rose-500',
+      badge: 'bg-rose-50 text-rose-700 border-rose-200/80',
+      text: en ? 'Blocked' : '受限',
+    },
+  };
+}
 
 type WalletFilter = 'all' | 'in524' | 'active' | 'business' | 'closed';
 
 export const App: React.FC = () => {
+  const [lang, setLang] = useState<Language>(() => loadInitialLanguage());
   const [store, setStore] = useState<AppStorage>(() => loadInitialStorage());
   const [selectedBureauIssuer, setSelectedBureauIssuer] = useState<IssuerId>('Chase');
   const [issuerFilterMode, setIssuerFilterMode] = useState<'single' | 'other_group'>('single');
@@ -344,6 +375,22 @@ export const App: React.FC = () => {
   const searchBoxRef = useRef<HTMLDivElement | null>(null);
   const walletMenuRef = useRef<HTMLDivElement | null>(null);
   const feeSectionRef = useRef<HTMLElement | null>(null);
+
+  const en = lang === 'en';
+  const statusStyles = useMemo(() => getStatusStyles(lang), [lang]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(LANG_STORAGE_KEY, lang);
+    } catch {
+      // Ignore storage errors
+    }
+    document.documentElement.lang = lang === 'en' ? 'en' : 'zh-CN';
+    document.title =
+      lang === 'en'
+        ? 'Card Pilot — Credit Card Velocity Rules · Bureau Freeze · Annual Fee Calendar'
+        : 'Card Pilot — 美卡申卡排雷 · 按州锁局 · 年费降级日历';
+  }, [lang]);
 
   useEffect(() => {
     try {
@@ -401,6 +448,7 @@ export const App: React.FC = () => {
     return CARD_CATALOG.filter(
       (c) =>
         c.name.toLowerCase().includes(q) ||
+        (c.nameEn && c.nameEn.toLowerCase().includes(q)) ||
         c.issuer.toLowerCase().includes(q) ||
         c.aliases.some((a) => a.includes(q))
     ).slice(0, 8);
@@ -408,7 +456,7 @@ export const App: React.FC = () => {
 
   const handleSelectCatalog = (item: CatalogCard) => {
     setPickedCatalog(item);
-    setQuery(item.name);
+    setQuery(getCatalogCardName(item, lang));
     setKind(item.kind);
     setAnnualFee(String(item.annualFee));
     if (item.amexSlot) setAmexSlot(item.amexSlot);
@@ -421,7 +469,8 @@ export const App: React.FC = () => {
     if (!cleanName || !openedDate) return;
 
     const matched =
-      pickedCatalog && pickedCatalog.name === cleanName
+      pickedCatalog &&
+      (pickedCatalog.name === cleanName || pickedCatalog.nameEn === cleanName)
         ? pickedCatalog
         : findCatalogCardByText(cleanName);
 
@@ -443,7 +492,8 @@ export const App: React.FC = () => {
     const newCard: UserCard = {
       id: crypto.randomUUID(),
       catalogId: matched?.id,
-      name: matched && !pickedCatalog && cleanName.length <= 8 ? matched.name : cleanName,
+      name:
+        matched && (pickedCatalog || cleanName.length <= 8) ? matched.name : cleanName,
       issuer,
       openedDate,
       kind: resolvedKind,
@@ -538,7 +588,7 @@ export const App: React.FC = () => {
           });
         }
       } catch {
-        alert('JSON 文件格式不正确');
+        alert(en ? 'Invalid JSON backup file' : 'JSON 文件格式不正确');
       }
     };
     reader.readAsText(file);
@@ -548,14 +598,17 @@ export const App: React.FC = () => {
   const today = useMemo(() => new Date(), []);
   const useEx = isChaseMostlyExOnly(profile.state);
 
-  const evaluation = useMemo(() => evaluateAllRules(profile, today), [profile, today]);
+  const evaluation = useMemo(
+    () => evaluateAllRules(profile, today, lang),
+    [profile, today, lang]
+  );
   const feeTimeline = useMemo(
-    () => computeAnnualFeeTimeline(profile.cards, today),
-    [profile.cards, today]
+    () => computeAnnualFeeTimeline(profile.cards, today, lang),
+    [profile.cards, today, lang]
   );
   const bureauAdvice = useMemo(
-    () => getBureauAdvice(profile.state, selectedBureauIssuer),
-    [profile.state, selectedBureauIssuer]
+    () => getBureauAdvice(profile.state, selectedBureauIssuer, lang),
+    [profile.state, selectedBureauIssuer, lang]
   );
 
   const selectedRuleSummary = useMemo(() => {
@@ -569,8 +622,8 @@ export const App: React.FC = () => {
     if (!targetCardId) return null;
     const target = CARD_CATALOG.find((c) => c.id === targetCardId);
     if (!target) return null;
-    return checkTargetCardEligibility(target, profile, today);
-  }, [targetCardId, profile, today]);
+    return checkTargetCardEligibility(target, profile, today, lang);
+  }, [targetCardId, profile, today, lang]);
 
   const sortedCards = useMemo(
     () => [...profile.cards].sort((a, b) => b.openedDate.localeCompare(a.openedDate)),
@@ -662,16 +715,17 @@ export const App: React.FC = () => {
       const issuerCards = activeCards.filter((c) => c.issuer === selectedBureauIssuer);
       const personal = issuerCards.filter((c) => c.kind === 'personal');
       const business = issuerCards.filter((c) => c.kind === 'business');
+      const issuerName = getIssuerLabel(selectedBureauIssuer, lang);
       const groups: { label: string; cards: CatalogCard[] }[] = [];
       if (personal.length > 0) {
         groups.push({
-          label: `${ISSUER_LABELS[selectedBureauIssuer]} · 个人卡`,
+          label: en ? `${issuerName} · Personal` : `${issuerName} · 个人卡`,
           cards: personal,
         });
       }
       if (business.length > 0) {
         groups.push({
-          label: `${ISSUER_LABELS[selectedBureauIssuer]} · 商业卡`,
+          label: en ? `${issuerName} · Business` : `${issuerName} · 商业卡`,
           cards: business,
         });
       }
@@ -686,11 +740,11 @@ export const App: React.FC = () => {
       byIssuer.set(c.issuer, list);
     }
     const groups = Array.from(byIssuer.entries()).map(([issuerId, cards]) => ({
-      label: ISSUER_LABELS[issuerId],
+      label: getIssuerLabel(issuerId, lang),
       cards,
     }));
     return { groups, totalCount: otherCards.length };
-  }, [issuerFilterMode, selectedBureauIssuer]);
+  }, [issuerFilterMode, selectedBureauIssuer, lang, en]);
 
   const totalActiveAnnualFee = useMemo(
     () =>
@@ -739,7 +793,7 @@ export const App: React.FC = () => {
 
   const handleExportIcs = () => {
     if (feeTimeline.length === 0) return;
-    const content = buildIcsContent(feeTimeline, store.activePlayer);
+    const content = buildIcsContent(feeTimeline, store.activePlayer, lang);
     const blob = new Blob([content], { type: 'text/calendar;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
@@ -752,22 +806,58 @@ export const App: React.FC = () => {
   const inferredCustomIssuer =
     !pickedCatalog && query.trim() ? inferIssuerFromName(query.trim()) : pickedCatalog?.issuer;
 
+  const selectedIssuerDisplay = getIssuerLabel(selectedBureauIssuer, lang);
+
   return (
     <div className="min-h-screen bg-[#FAFAFA] text-zinc-900">
       {/* Top Bar */}
       <header className="bg-white/95 backdrop-blur-xs border-b border-zinc-200/80">
-        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-3">
+        <div className="max-w-6xl mx-auto px-4 h-14 flex items-center justify-between gap-2 sm:gap-3">
           <div className="flex items-center gap-3 min-w-0">
-            <span className="font-semibold tracking-tight text-base text-zinc-950">
+            <span className="font-semibold tracking-tight text-base text-zinc-950 shrink-0">
               Card Pilot
             </span>
-            <span className="hidden sm:inline-flex items-center gap-1.5 text-xs text-zinc-400">
-              <Lock className="w-3 h-3 stroke-[1.75] text-zinc-400" />
-              纯本地存储 · 申卡排雷与降级日历
+            <span className="hidden md:inline-flex items-center gap-1.5 text-xs text-zinc-400 truncate">
+              <Lock className="w-3 h-3 stroke-[1.75] text-zinc-400 shrink-0" />
+              {en
+                ? '100% Local Storage · Velocity Rules & Fee Calendar'
+                : '纯本地存储 · 申卡排雷与降级日历'}
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            {/* Language Slider: 中 / EN */}
+            <div
+              role="group"
+              aria-label="Language switch"
+              className="inline-flex rounded-lg bg-zinc-100 p-0.5 text-xs font-medium"
+            >
+              {(
+                [
+                  { id: 'zh' as const, label: '中' },
+                  { id: 'en' as const, label: 'EN' },
+                ] as const
+              ).map((opt) => (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setLang(opt.id);
+                    if (pickedCatalog) {
+                      setQuery(getCatalogCardName(pickedCatalog, opt.id));
+                    }
+                  }}
+                  className={`px-2 py-1 rounded-md transition-all ${
+                    lang === opt.id
+                      ? 'bg-white text-zinc-950 shadow-xs'
+                      : 'text-zinc-500 hover:text-zinc-800'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+
             {/* P1 / P2 Switch */}
             <div className="inline-flex rounded-lg bg-zinc-100 p-0.5 text-xs font-medium">
               {(['P1', 'P2'] as const).map((p) => (
@@ -788,14 +878,14 @@ export const App: React.FC = () => {
 
             {/* State Selector */}
             <select
-              aria-label="所在州"
+              aria-label={en ? 'State' : '所在州'}
               value={profile.state}
               onChange={(e) => updateProfile({ state: e.target.value })}
-              className="h-8 rounded-lg border border-zinc-200/80 bg-white px-2 text-xs font-medium text-zinc-700 shadow-[0_1px_2px_rgba(0,0,0,0.02)] focus:outline-none focus:border-zinc-400 max-w-[130px] sm:max-w-[175px]"
+              className="h-8 rounded-lg border border-zinc-200/80 bg-white px-2 text-xs font-medium text-zinc-700 shadow-[0_1px_2px_rgba(0,0,0,0.02)] focus:outline-none focus:border-zinc-400 max-w-[96px] sm:max-w-[175px]"
             >
               {US_STATES.map((s) => (
                 <option key={s.code} value={s.code}>
-                  {s.name}
+                  {getStateDisplayName(s, lang)}
                 </option>
               ))}
             </select>
@@ -804,16 +894,17 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => setPasteOpen((v) => !v)}
+              title={en ? 'Bulk Paste' : '批量粘贴'}
               className="h-8 px-2.5 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs font-medium text-zinc-700 shadow-[0_1px_2px_rgba(0,0,0,0.02)] inline-flex items-center gap-1 transition-colors"
             >
               <ClipboardPaste className="w-3.5 h-3.5 text-zinc-500" />
-              <span className="hidden sm:inline">批量粘贴</span>
+              <span className="hidden sm:inline">{en ? 'Bulk Paste' : '批量粘贴'}</span>
             </button>
 
             <button
               type="button"
               onClick={handleExportJson}
-              title="导出 JSON 备份"
+              title={en ? 'Export JSON backup' : '导出 JSON 备份'}
               className="h-8 px-2 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs text-zinc-600 shadow-[0_1px_2px_rgba(0,0,0,0.02)] inline-flex items-center transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
@@ -822,7 +913,7 @@ export const App: React.FC = () => {
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              title="恢复 JSON 备份"
+              title={en ? 'Restore JSON backup' : '恢复 JSON 备份'}
               className="h-8 px-2 rounded-lg border border-zinc-200/80 bg-white hover:bg-zinc-50 text-xs text-zinc-600 shadow-[0_1px_2px_rgba(0,0,0,0.02)] inline-flex items-center transition-colors"
             >
               <Upload className="w-3.5 h-3.5" />
@@ -843,35 +934,43 @@ export const App: React.FC = () => {
         {/* Optional Slide-down Bulk Paste Box */}
         {pasteOpen && (
           <div className={`mb-5 ${CARD_SURFACE}`}>
-            <div className="flex items-center justify-between mb-2">
+            <div className="flex items-center justify-between mb-2 gap-2">
               <span className="text-xs font-medium text-zinc-700">
-                粘贴表格或信报记录（每行含「卡名 + 开卡日期」，支持中英文日期、Credit Karma 格式及已关/副卡标记）
+                {en
+                  ? 'Paste spreadsheet or credit report lines ("Card Name + Open Date" per line; supports Credit Karma format, AU & closed tags)'
+                  : '粘贴表格或信报记录（每行含「卡名 + 开卡日期」，支持中英文日期、Credit Karma 格式及已关/副卡标记）'}
               </span>
               <button
                 type="button"
                 onClick={() => setPasteOpen(false)}
-                className="text-xs text-zinc-400 hover:text-zinc-600"
+                className="text-xs text-zinc-400 hover:text-zinc-600 shrink-0"
               >
-                收起
+                {en ? 'Hide' : '收起'}
               </button>
             </div>
             <textarea
               rows={4}
               value={pasteText}
               onChange={(e) => setPasteText(e.target.value)}
-              placeholder={`示例：\nCSR\t2025-04-12\nAmex Business Platinum, Opened Oct 20, 2025\n蓝宝石 2025年8月15日`}
+              placeholder={
+                en
+                  ? 'Examples:\nCSR\t2025-04-12\nAmex Business Platinum, Opened Oct 20, 2025\nChase Ritz-Carlton (closed) 2024-02-09'
+                  : '示例：\nCSR\t2025-04-12\nAmex Business Platinum, Opened Oct 20, 2025\n蓝宝石 2025年8月15日'
+              }
               className="w-full rounded-lg border border-zinc-200/80 p-2.5 text-xs font-mono tabular-nums focus:outline-none focus:border-zinc-400"
             />
-            <div className="mt-2 flex items-center justify-between">
+            <div className="mt-2 flex items-center justify-between gap-2">
               <span className="text-xs text-zinc-400 tabular-nums">
-                支持 YYYY-MM-DD / MM/DD/YYYY / Apr 12, 2025 / 2025年4月 及副卡 (AU)、已关 (closed)
+                {en
+                  ? 'Supports YYYY-MM-DD / MM/DD/YYYY / Apr 12, 2025, plus (AU) and (closed)'
+                  : '支持 YYYY-MM-DD / MM/DD/YYYY / Apr 12, 2025 / 2025年4月 及副卡 (AU)、已关 (closed)'}
               </span>
               <button
                 type="button"
                 onClick={handleBulkImport}
-                className="px-3 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-colors"
+                className="px-3 py-1.5 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 transition-colors shrink-0"
               >
-                识别并导入
+                {en ? 'Parse & Import' : '识别并导入'}
               </button>
             </div>
           </div>
@@ -888,29 +987,46 @@ export const App: React.FC = () => {
               <span className="flex items-center gap-2 min-w-0 truncate tabular-nums">
                 <Clock className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                 <span className="truncate">
-                  <span className="font-semibold">年费窗口：</span>
+                  <span className="font-semibold">
+                    {en ? 'Annual Fee Window: ' : '年费窗口：'}
+                  </span>
                   {urgentFeeItems
                     .slice(0, 2)
-                    .map((item) =>
-                      item.daysFromToday === 0
-                        ? `${item.card.name} ($${item.card.annualFee}) 今日满周年`
-                        : item.daysFromToday < 0
-                        ? `${item.card.name} ($${item.card.annualFee}) 已满周年 ${Math.abs(
-                            item.daysFromToday
-                          )} 天`
-                        : `${item.daysFromToday} 天后 ${item.card.name} ($${item.card.annualFee})`
-                    )
+                    .map((item) => {
+                      const cName = getUserCardDisplayName(item.card, lang);
+                      if (item.daysFromToday === 0) {
+                        return en
+                          ? `${cName} ($${item.card.annualFee}) hits anniversary today`
+                          : `${cName} ($${item.card.annualFee}) 今日满周年`;
+                      }
+                      if (item.daysFromToday < 0) {
+                        return en
+                          ? `${cName} ($${item.card.annualFee}) ${Math.abs(item.daysFromToday)}d past anniversary`
+                          : `${cName} ($${item.card.annualFee}) 已满周年 ${Math.abs(
+                              item.daysFromToday
+                            )} 天`;
+                      }
+                      return en
+                        ? `${cName} ($${item.card.annualFee}) in ${item.daysFromToday}d`
+                        : `${item.daysFromToday} 天后 ${cName} ($${item.card.annualFee})`;
+                    })
                     .join(' · ')}
-                  {urgentFeeItems.length > 2 ? ` 等 ${urgentFeeItems.length} 项` : ''}
+                  {urgentFeeItems.length > 2
+                    ? en
+                      ? ` (+${urgentFeeItems.length - 2} more)`
+                      : ` 等 ${urgentFeeItems.length} 项`
+                    : ''}
                 </span>
               </span>
-              <span className="shrink-0 font-medium text-amber-700">查看降级 ↓</span>
+              <span className="shrink-0 font-medium text-amber-700">
+                {en ? 'Downgrade paths ↓' : '查看降级 ↓'}
+              </span>
             </button>
             <button
               type="button"
               onClick={handleDismissFeeBanner}
-              aria-label="关闭年费提醒"
-              title="今日关闭此提醒"
+              aria-label={en ? 'Dismiss annual fee reminder' : '关闭年费提醒'}
+              title={en ? 'Dismiss reminder for today' : '今日关闭此提醒'}
               className="shrink-0 p-1 rounded-md text-amber-700/60 hover:text-amber-900 hover:bg-amber-100/70 transition-colors"
             >
               <X className="w-3.5 h-3.5" />
@@ -936,7 +1052,7 @@ export const App: React.FC = () => {
             >
               <div className="shrink-0 flex items-center justify-between mb-2.5">
                 <h2 className="text-sm font-semibold text-zinc-950">
-                  {store.activePlayer} 卡包
+                  {en ? `${store.activePlayer} Wallet` : `${store.activePlayer} 卡包`}
                   <span className="ml-1.5 text-xs font-normal text-zinc-400 tabular-nums">
                     ({profile.cards.length})
                   </span>
@@ -955,12 +1071,12 @@ export const App: React.FC = () => {
                       {addFormManualOpen ? (
                         <>
                           <X className="w-3 h-3" />
-                          收起
+                          {en ? 'Hide' : '收起'}
                         </>
                       ) : (
                         <>
                           <Plus className="w-3.5 h-3.5" />
-                          添加
+                          {en ? 'Add' : '添加'}
                         </>
                       )}
                     </button>
@@ -970,26 +1086,29 @@ export const App: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => setWalletMenuOpen((v) => !v)}
-                        aria-label="卡包更多操作"
-                        title="更多操作"
+                        aria-label={en ? 'More wallet actions' : '卡包更多操作'}
+                        title={en ? 'More actions' : '更多操作'}
                         className="h-7 w-7 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition-colors"
                       >
                         <MoreHorizontal className="w-4 h-4" />
                       </button>
                       {walletMenuOpen && (
-                        <div className="absolute right-0 z-20 mt-1 w-36 rounded-lg border border-zinc-200/80 bg-white shadow-md py-1 text-xs">
+                        <div className="absolute right-0 z-20 mt-1 w-40 rounded-lg border border-zinc-200/80 bg-white shadow-md py-1 text-xs">
                           <button
                             type="button"
                             onClick={() => {
                               setWalletMenuOpen(false);
-                              if (confirm(`确定清空 ${store.activePlayer} 当前所有卡片吗？`)) {
+                              const msg = en
+                                ? `Clear all cards in ${store.activePlayer} wallet?`
+                                : `确定清空 ${store.activePlayer} 当前所有卡片吗？`;
+                              if (confirm(msg)) {
                                 updateProfile({ cards: [] });
                                 setWalletFilter('all');
                               }
                             }}
                             className="w-full px-3 py-1.5 text-left text-rose-600 hover:bg-rose-50 transition-colors"
                           >
-                            清空当前卡包
+                            {en ? 'Clear Current Wallet' : '清空当前卡包'}
                           </button>
                         </div>
                       )}
@@ -1014,7 +1133,11 @@ export const App: React.FC = () => {
                         setPickedCatalog(null);
                         setDropdownOpen(true);
                       }}
-                      placeholder="搜简称或输入卡名（如 CSR / 水钻 / 大聪明 / 商白 / CIC）"
+                      placeholder={
+                        en
+                          ? 'Search card or alias (e.g. CSR / Aspire / Brilliant / Biz Plat / CIC)'
+                          : '搜简称或输入卡名（如 CSR / 水钻 / 大聪明 / 商白 / CIC）'
+                      }
                       className="w-full h-8 rounded-lg border border-zinc-200/80 px-2.5 text-xs focus:outline-none focus:border-zinc-400"
                     />
                     {dropdownOpen && suggestions.length > 0 && (
@@ -1026,9 +1149,18 @@ export const App: React.FC = () => {
                             onClick={() => handleSelectCatalog(item)}
                             className="w-full px-3 py-1.5 text-left hover:bg-zinc-50 flex items-center justify-between gap-2 text-xs"
                           >
-                            <span className="truncate font-medium text-zinc-800">{item.name}</span>
+                            <span className="truncate font-medium text-zinc-800">
+                              {getCatalogCardName(item, lang)}
+                            </span>
                             <span className="shrink-0 text-[11px] text-zinc-400 tabular-nums">
-                              {item.kind === 'business' ? '商卡' : '个人'} · ${item.annualFee}
+                              {item.kind === 'business'
+                                ? en
+                                  ? 'Biz'
+                                  : '商卡'
+                                : en
+                                ? 'Personal'
+                                : '个人'}{' '}
+                              · ${item.annualFee}
                             </span>
                           </button>
                         ))}
@@ -1049,9 +1181,9 @@ export const App: React.FC = () => {
                       onChange={(e) => setKind(e.target.value as CardKind)}
                       className="h-8 shrink-0 rounded-lg border border-zinc-200/80 bg-white px-1.5 text-xs text-zinc-700 focus:outline-none focus:border-zinc-400"
                     >
-                      <option value="personal">个人</option>
-                      <option value="business">商卡</option>
-                      <option value="au">副卡</option>
+                      <option value="personal">{en ? 'Personal' : '个人'}</option>
+                      <option value="business">{en ? 'Biz' : '商卡'}</option>
+                      <option value="au">{en ? 'AU' : '副卡'}</option>
                     </select>
 
                     <div className="flex items-center h-8 shrink-0 rounded-lg border border-zinc-200/80 px-1.5 text-xs text-zinc-500 w-[72px]">
@@ -1061,8 +1193,8 @@ export const App: React.FC = () => {
                         min={0}
                         value={annualFee}
                         onChange={(e) => setAnnualFee(e.target.value)}
-                        placeholder="年费"
-                        title="年费 (美元)"
+                        placeholder={en ? 'AF' : '年费'}
+                        title={en ? 'Annual Fee (USD)' : '年费 (美元)'}
                         className="w-full text-zinc-800 tabular-nums focus:outline-none"
                       />
                     </div>
@@ -1073,7 +1205,7 @@ export const App: React.FC = () => {
                         onChange={(e) => setAmexSlot(e.target.value as AmexSlotType)}
                         className="h-8 shrink-0 rounded-lg border border-zinc-200/80 bg-white px-1.5 text-xs text-zinc-700"
                       >
-                        <option value="credit">信用卡</option>
+                        <option value="credit">{en ? 'Credit' : '信用卡'}</option>
                         <option value="charge">Charge</option>
                       </select>
                     )}
@@ -1084,7 +1216,7 @@ export const App: React.FC = () => {
                       className="ml-auto h-8 px-2.5 shrink-0 rounded-lg bg-zinc-900 text-white text-xs font-medium hover:bg-zinc-800 disabled:opacity-40 inline-flex items-center gap-1 transition-colors"
                     >
                       <Plus className="w-3.5 h-3.5" />
-                      添加
+                      {en ? 'Add' : '添加'}
                     </button>
                   </div>
                 </form>
@@ -1095,28 +1227,33 @@ export const App: React.FC = () => {
                 <div className="shrink-0 pb-2 border-b border-zinc-100 flex items-center gap-1 flex-wrap">
                   {(
                     [
-                      { id: 'all' as const, label: '全部', count: walletCounts.all, show: true },
+                      {
+                        id: 'all' as const,
+                        label: en ? 'All' : '全部',
+                        count: walletCounts.all,
+                        show: true,
+                      },
                       {
                         id: 'in524' as const,
-                        label: '占 5/24',
+                        label: en ? 'In 5/24' : '占 5/24',
                         count: walletCounts.in524,
                         show: true,
                       },
                       {
                         id: 'active' as const,
-                        label: '在用',
+                        label: en ? 'Open' : '在用',
                         count: walletCounts.active,
                         show: true,
                       },
                       {
                         id: 'business' as const,
-                        label: '商卡',
+                        label: en ? 'Biz' : '商卡',
                         count: walletCounts.business,
                         show: walletCounts.business > 0 || walletFilter === 'business',
                       },
                       {
                         id: 'closed' as const,
-                        label: '已关',
+                        label: en ? 'Closed' : '已关',
                         count: walletCounts.closed,
                         show: walletCounts.closed > 0 || walletFilter === 'closed',
                       },
@@ -1147,7 +1284,9 @@ export const App: React.FC = () => {
               {sortedCards.length === 0 ? (
                 <div className="py-8 text-center">
                   <p className="text-xs text-zinc-400 mb-3">
-                    添加你的信用卡，自动测算 5/24、家族互斥、各州锁局与退年费窗口
+                    {en
+                      ? 'Add your cards to check 5/24, family rules, state bureau pulls & downgrade windows'
+                      : '添加你的信用卡，自动测算 5/24、家族互斥、各州锁局与退年费窗口'}
                   </p>
                   <button
                     type="button"
@@ -1155,18 +1294,18 @@ export const App: React.FC = () => {
                     className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-zinc-200/80 bg-zinc-50 hover:bg-zinc-100 text-xs font-medium text-zinc-700 transition-colors"
                   >
                     <Sparkles className="w-3.5 h-3.5 text-zinc-500" />
-                    载入示例卡包看效果
+                    {en ? 'Load Sample Wallet' : '载入示例卡包看效果'}
                   </button>
                 </div>
               ) : filteredCards.length === 0 ? (
                 <div className="py-8 text-center text-xs text-zinc-400">
-                  当前筛选下无卡片 ·{' '}
+                  {en ? 'No cards match this filter · ' : '当前筛选下无卡片 · '}
                   <button
                     type="button"
                     onClick={() => setWalletFilter('all')}
                     className="text-zinc-700 underline hover:text-zinc-950"
                   >
-                    查看全部
+                    {en ? 'Show All' : '查看全部'}
                   </button>
                 </div>
               ) : (
@@ -1180,6 +1319,7 @@ export const App: React.FC = () => {
                     const { exDrop, safeDrop } = get524DropDates(card.openedDate);
                     const dropStr = formatYmd(useEx ? exDrop : safeDrop).slice(0, 7);
                     const isEditing = editingId === card.id;
+                    const displayCardName = getUserCardDisplayName(card, lang);
 
                     return (
                       <li
@@ -1194,19 +1334,19 @@ export const App: React.FC = () => {
                                   ISSUER_BADGE_COLORS[card.issuer]
                                 }`}
                               >
-                                {ISSUER_LABELS[card.issuer]}
+                                {getIssuerLabel(card.issuer, lang)}
                               </span>
                               <span
-                                title={card.name}
+                                title={displayCardName}
                                 className={`min-w-0 truncate text-xs font-medium ${
                                   card.closed ? 'line-through text-zinc-500' : 'text-zinc-900'
                                 }`}
                               >
-                                {card.name}
+                                {displayCardName}
                               </span>
                               {card.closed && (
                                 <span className="shrink-0 px-1.5 py-0.5 rounded bg-zinc-100 text-[10px] text-zinc-500">
-                                  已关
+                                  {en ? 'Closed' : '已关'}
                                 </span>
                               )}
                             </div>
@@ -1218,22 +1358,30 @@ export const App: React.FC = () => {
                                   {card.closed && card.closedDate ? ` → ${card.closedDate}` : ''}
                                 </span>
                                 {card.annualFee > 0 && !card.closed && (
-                                  <span>· ${card.annualFee}/年</span>
+                                  <span>
+                                    {en ? `· $${card.annualFee}/yr` : `· $${card.annualFee}/年`}
+                                  </span>
                                 )}
                                 {card.kind === 'business' && !card.reportsToPersonal && (
-                                  <span className="text-zinc-500">· 商卡不占 5/24</span>
+                                  <span className="text-zinc-500">
+                                    {en ? '· Biz (not in 5/24)' : '· 商卡不占 5/24'}
+                                  </span>
                                 )}
                                 {card.kind === 'business' && card.reportsToPersonal && (
                                   <span className="text-amber-600 font-medium">
-                                    · 商卡上个人信报
+                                    {en ? '· Biz (reports to personal!)' : '· 商卡上个人信报'}
                                   </span>
                                 )}
                                 {card.kind === 'au' && (
-                                  <span className="text-amber-600 font-medium">· 副卡</span>
+                                  <span className="text-amber-600 font-medium">
+                                    {en ? '· AU' : '· 副卡'}
+                                  </span>
                                 )}
                                 {in524 && (
                                   <span className="text-zinc-600 font-medium">
-                                    · 占 5/24 ({dropStr} 出)
+                                    {en
+                                      ? `· In 5/24 (drops ${dropStr})`
+                                      : `· 占 5/24 (${dropStr} 出)`}
                                   </span>
                                 )}
                               </div>
@@ -1247,7 +1395,7 @@ export const App: React.FC = () => {
                                 type="button"
                                 onClick={() => startEditCard(card)}
                                 className="sm:hidden p-1 text-zinc-300 hover:text-zinc-600"
-                                title="编辑或更改状态"
+                                title={en ? 'Edit or change status' : '编辑或更改状态'}
                               >
                                 <Pencil className="w-3.5 h-3.5" />
                               </button>
@@ -1258,7 +1406,7 @@ export const App: React.FC = () => {
                                   type="button"
                                   onClick={() => startEditCard(card)}
                                   className="p-1 text-zinc-400 hover:text-zinc-700"
-                                  title="修改日期或年费"
+                                  title={en ? 'Edit date or annual fee' : '修改日期或年费'}
                                 >
                                   <Pencil className="w-3.5 h-3.5" />
                                 </button>
@@ -1266,15 +1414,25 @@ export const App: React.FC = () => {
                                   type="button"
                                   onClick={() => handleToggleClosed(card.id)}
                                   className="px-1.5 py-0.5 rounded border border-zinc-200/80 text-[11px] text-zinc-500 hover:bg-zinc-50 bg-white"
-                                  title="已关卡仍计入 24 个月内 5/24，但释放卡槽与年费提醒"
+                                  title={
+                                    en
+                                      ? 'Closed cards still count toward 5/24 within 24m, but free up card slots & annual fees'
+                                      : '已关卡仍计入 24 个月内 5/24，但释放卡槽与年费提醒'
+                                  }
                                 >
-                                  {card.closed ? '恢复在用' : '标为已关'}
+                                  {card.closed
+                                    ? en
+                                      ? 'Reopen'
+                                      : '恢复在用'
+                                    : en
+                                    ? 'Mark Closed'
+                                    : '标为已关'}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleDeleteCard(card.id)}
                                   className="p-1 text-zinc-400 hover:text-rose-500"
-                                  title="删除"
+                                  title={en ? 'Delete' : '删除'}
                                 >
                                   <Trash2 className="w-3.5 h-3.5" />
                                 </button>
@@ -1296,9 +1454,9 @@ export const App: React.FC = () => {
                               onChange={(e) => setEditKind(e.target.value as CardKind)}
                               className="h-7 rounded border border-zinc-200/80 bg-white px-1.5 text-xs"
                             >
-                              <option value="personal">个人</option>
-                              <option value="business">商卡</option>
-                              <option value="au">副卡</option>
+                              <option value="personal">{en ? 'Personal' : '个人'}</option>
+                              <option value="business">{en ? 'Biz' : '商卡'}</option>
+                              <option value="au">{en ? 'AU' : '副卡'}</option>
                             </select>
                             <div className="flex items-center h-7 rounded border border-zinc-200/80 px-1.5 text-xs w-20">
                               <span className="text-zinc-400 mr-0.5">$</span>
@@ -1318,7 +1476,13 @@ export const App: React.FC = () => {
                               }}
                               className="h-7 px-2 rounded border border-zinc-200/80 text-zinc-600 hover:bg-zinc-50 text-xs"
                             >
-                              {card.closed ? '恢复在用' : '标已关'}
+                              {card.closed
+                                ? en
+                                  ? 'Reopen'
+                                  : '恢复在用'
+                                : en
+                                ? 'Close'
+                                : '标已关'}
                             </button>
                             <button
                               type="button"
@@ -1326,13 +1490,13 @@ export const App: React.FC = () => {
                               className="h-7 px-2 rounded bg-zinc-900 text-white text-xs inline-flex items-center gap-0.5"
                             >
                               <Check className="w-3 h-3" />
-                              保存
+                              {en ? 'Save' : '保存'}
                             </button>
                             <button
                               type="button"
                               onClick={() => handleDeleteCard(card.id)}
                               className="h-7 px-1.5 rounded border border-zinc-200/80 text-rose-500 hover:bg-rose-50 text-xs inline-flex items-center"
-                              title="删除卡片"
+                              title={en ? 'Delete card' : '删除卡片'}
                             >
                               <Trash2 className="w-3 h-3" />
                             </button>
@@ -1358,12 +1522,14 @@ export const App: React.FC = () => {
             {/* CARD 1: All-Issuer Velocity Rules + Optional Target Card Pre-flight */}
             <section className={CARD_SURFACE}>
               <div className="flex items-center justify-between gap-2 mb-3">
-                <h2 className="text-sm font-semibold text-zinc-950">各行申卡红线</h2>
+                <h2 className="text-sm font-semibold text-zinc-950">
+                  {en ? 'Issuer Velocity & Slot Rules' : '各行申卡红线'}
+                </h2>
               </div>
 
               <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
                 {evaluation.rules.map((rule) => {
-                  const st = STATUS_STYLES[rule.status];
+                  const st = statusStyles[rule.status];
                   const isSelected = BIG_FIVE_ISSUERS.has(rule.issuer)
                     ? selectedBureauIssuer === rule.issuer
                     : !BIG_FIVE_ISSUERS.has(selectedBureauIssuer);
@@ -1432,7 +1598,7 @@ export const App: React.FC = () => {
                           onChange={(e) => updateProfile({ hasBoaRelationship: e.target.checked })}
                           className="rounded border-zinc-300 accent-zinc-900"
                         />
-                        <span>有 BoA 厚砖/PR (7/12)</span>
+                        <span>{en ? 'BoA Deposits / PR (7/12)' : '有 BoA 厚砖/PR (7/12)'}</span>
                       </label>
                     )}
 
@@ -1445,7 +1611,7 @@ export const App: React.FC = () => {
                             onChange={(e) => updateProfile({ excludeAuFrom524: e.target.checked })}
                             className="rounded border-zinc-300 accent-zinc-900"
                           />
-                          <span>Recon 剔除副卡</span>
+                          <span>{en ? 'Exclude AU via Recon' : 'Recon 剔除副卡'}</span>
                         </label>
                       )}
                   </div>
@@ -1476,25 +1642,33 @@ export const App: React.FC = () => {
                 <div className="flex items-center gap-2">
                   <span className="text-xs text-zinc-500 shrink-0">
                     {issuerFilterMode === 'single'
-                      ? `模拟申 ${ISSUER_LABELS[selectedBureauIssuer]}：`
+                      ? en
+                        ? `Check ${selectedIssuerDisplay}:`
+                        : `模拟申 ${selectedIssuerDisplay}：`
+                      : en
+                      ? 'Check Others:'
                       : '模拟申其他行：'}
                   </span>
                   <select
-                    aria-label="模拟申新卡排雷"
+                    aria-label={en ? 'Simulate new card eligibility' : '模拟申新卡排雷'}
                     value={targetCardId}
                     onChange={(e) => handleTargetCardChange(e.target.value)}
                     className="flex-1 min-w-0 h-8 rounded-lg border border-zinc-200/80 bg-zinc-50/60 px-2.5 text-xs text-zinc-700 tabular-nums focus:outline-none focus:border-zinc-400 transition-colors"
                   >
                     <option value="">
                       {issuerFilterMode === 'single'
-                        ? `选择 ${ISSUER_LABELS[selectedBureauIssuer]} 目标卡（共 ${groupedTargetOptions.totalCount} 张 · 测互斥与隐藏规则）…`
+                        ? en
+                          ? `Select ${selectedIssuerDisplay} card (${groupedTargetOptions.totalCount} cards · family & hidden rules)…`
+                          : `选择 ${selectedIssuerDisplay} 目标卡（共 ${groupedTargetOptions.totalCount} 张 · 测互斥与隐藏规则）…`
+                        : en
+                        ? 'Select U.S. Bank / WF / Barclays / Bilt / Discover card…'
                         : '选择 U.S. Bank / WF / Barclays / Bilt / Discover 目标卡…'}
                     </option>
                     {groupedTargetOptions.groups.map((grp) => (
                       <optgroup key={grp.label} label={grp.label}>
                         {grp.cards.map((c) => (
                           <option key={c.id} value={c.id}>
-                            {c.name} (${c.annualFee})
+                            {getCatalogCardName(c, lang)} (${c.annualFee})
                           </option>
                         ))}
                       </optgroup>
@@ -1506,7 +1680,7 @@ export const App: React.FC = () => {
                       onClick={() => setTargetCardId('')}
                       className="text-xs text-zinc-400 hover:text-zinc-700 px-1 transition-colors"
                     >
-                      清除
+                      {en ? 'Clear' : '清除'}
                     </button>
                   )}
                 </div>
@@ -1524,11 +1698,13 @@ export const App: React.FC = () => {
                     <div className="font-medium flex items-center gap-1.5">
                       <span
                         className={`w-1.5 h-1.5 rounded-full ${
-                          STATUS_STYLES[targetCheck.verdict].dot
+                          statusStyles[targetCheck.verdict].dot
                         }`}
                       />
                       <span>
-                        {targetCheck.target.name}：{targetCheck.headline}
+                        {getCatalogCardName(targetCheck.target, lang)}
+                        {en ? ': ' : '：'}
+                        {targetCheck.headline}
                       </span>
                     </div>
                     {targetCheck.messages.map((m, idx) => (
@@ -1545,7 +1721,9 @@ export const App: React.FC = () => {
             <section className={CARD_SURFACE}>
               <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
                 <h2 className="text-sm font-semibold text-zinc-950">
-                  {profile.state} 州信用局与锁局参考
+                  {en
+                    ? `${profile.state} Credit Bureau Pulls & Freeze Guide`
+                    : `${profile.state} 州信用局与锁局参考`}
                 </h2>
                 <div className="flex items-center gap-1 flex-wrap">
                   {BUREAU_ISSUERS.map((b) => (
@@ -1566,7 +1744,7 @@ export const App: React.FC = () => {
               </div>
 
               <div className="flex items-center gap-2 flex-wrap text-xs mb-2">
-                <span className="text-zinc-500">主力 Pull：</span>
+                <span className="text-zinc-500">{en ? 'Primary Pull:' : '主力 Pull：'}</span>
                 {bureauAdvice.primary.map((b) => (
                   <span
                     key={b}
@@ -1577,7 +1755,7 @@ export const App: React.FC = () => {
                 ))}
                 {bureauAdvice.secondary.length > 0 && (
                   <>
-                    <span className="text-zinc-400 ml-1">偶见：</span>
+                    <span className="text-zinc-400 ml-1">{en ? 'Occasional:' : '偶见：'}</span>
                     {bureauAdvice.secondary.map((b) => (
                       <span
                         key={b}
@@ -1609,10 +1787,16 @@ export const App: React.FC = () => {
         >
           <div className="flex items-center justify-between gap-2 mb-3 flex-wrap">
             <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-sm font-semibold text-zinc-950">年费与免年费降级日历</h2>
+              <h2 className="text-sm font-semibold text-zinc-950">
+                {en ? 'Annual Fee & No-Fee Downgrade Calendar' : '年费与免年费降级日历'}
+              </h2>
               {totalActiveAnnualFee > 0 && (
                 <span className="text-xs text-zinc-400 tabular-nums">
-                  在用合计 ${totalActiveAnnualFee}/年 · 共 {feeTimeline.length} 张年费卡
+                  {en
+                    ? `Active total $${totalActiveAnnualFee}/yr · ${feeTimeline.length} fee card${
+                        feeTimeline.length === 1 ? '' : 's'
+                      }`
+                    : `在用合计 $${totalActiveAnnualFee}/年 · 共 ${feeTimeline.length} 张年费卡`}
                 </span>
               )}
             </div>
@@ -1623,19 +1807,23 @@ export const App: React.FC = () => {
                 className="h-7 px-2.5 rounded-lg border border-zinc-200/80 hover:bg-zinc-50 text-xs font-medium text-zinc-700 inline-flex items-center gap-1 transition-colors"
               >
                 <Calendar className="w-3.5 h-3.5 text-zinc-500" />
-                导出 .ics 日历
+                {en ? 'Export .ics' : '导出 .ics 日历'}
               </button>
             )}
           </div>
 
           {feeTimeline.length === 0 ? (
-            <p className="text-xs text-zinc-400 py-2">暂无在用年费卡</p>
+            <p className="text-xs text-zinc-400 py-2">
+              {en ? 'No active annual-fee cards' : '暂无在用年费卡'}
+            </p>
           ) : (
             <>
               <div className="divide-y divide-zinc-100">
                 {visibleFeeItems.map((item) => {
                   const inRefundWindow = item.daysFromToday <= 0;
                   const upcomingSoon = item.daysFromToday > 0 && item.daysFromToday <= 45;
+                  const feeCardName = getUserCardDisplayName(item.card, lang);
+                  const feeDowngrade = getUserCardDowngrade(item.card, lang);
 
                   return (
                     <div key={item.card.id} className="py-2.5 first:pt-0 last:pb-0">
@@ -1647,13 +1835,13 @@ export const App: React.FC = () => {
                               ISSUER_BADGE_COLORS[item.card.issuer]
                             }`}
                           >
-                            {ISSUER_LABELS[item.card.issuer]}
+                            {getIssuerLabel(item.card.issuer, lang)}
                           </span>
                           <span
-                            title={item.card.name}
+                            title={feeCardName}
                             className="text-xs font-medium text-zinc-900 truncate min-w-0"
                           >
-                            {item.card.name}
+                            {feeCardName}
                           </span>
                           <span className="text-xs text-zinc-400 tabular-nums shrink-0">
                             ${item.card.annualFee}
@@ -1663,14 +1851,20 @@ export const App: React.FC = () => {
                         {/* Col 5-9: 365-day Safe Date & Free Downgrade Path */}
                         <div className="md:col-span-6 text-[11px] text-zinc-500 tabular-nums min-w-0">
                           <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5">
-                            <span className="shrink-0">满365天：{item.anniversaryDate}</span>
-                            <span className="truncate" title={item.card.downgradeTo}>
-                              · 降级：{item.card.downgradeTo}
+                            <span className="shrink-0">
+                              {en
+                                ? `365-Day Mark: ${item.anniversaryDate}`
+                                : `满365天：${item.anniversaryDate}`}
+                            </span>
+                            <span className="truncate" title={feeDowngrade}>
+                              {en ? `· Downgrade: ${feeDowngrade}` : `· 降级：${feeDowngrade}`}
                             </span>
                           </div>
                           {inRefundWindow && (
                             <div className="mt-0.5 text-[11px] text-amber-700">
-                              退费规则：{item.refundRuleNote}
+                              {en
+                                ? `Refund rule: ${item.refundRuleNote}`
+                                : `退费规则：${item.refundRuleNote}`}
                             </div>
                           )}
                         </div>
@@ -1688,8 +1882,14 @@ export const App: React.FC = () => {
                           >
                             {inRefundWindow
                               ? item.daysFromToday === 0
-                                ? '今日满周年 · 退费期'
+                                ? en
+                                  ? 'Anniversary today · Refund window'
+                                  : '今日满周年 · 退费期'
+                                : en
+                                ? `${Math.abs(item.daysFromToday)}d past anniv · Refund window`
                                 : `满周年 ${Math.abs(item.daysFromToday)} 天 · 退费期`
+                              : en
+                              ? `Anniversary in ${item.daysFromToday}d`
                               : `${item.daysFromToday} 天后满周年`}
                           </span>
                         </div>
@@ -1708,12 +1908,18 @@ export const App: React.FC = () => {
                   >
                     {showAllFees ? (
                       <>
-                        收起远期年费卡（仅看近 90 天）
+                        {en
+                          ? 'Collapse later cards (show next 90 days)'
+                          : '收起远期年费卡（仅看近 90 天）'}
                         <ChevronUp className="w-3.5 h-3.5" />
                       </>
                     ) : (
                       <>
-                        展开其余 {hiddenFeeCount} 张远期年费卡（90 天后）
+                        {en
+                          ? `Show ${hiddenFeeCount} more card${
+                              hiddenFeeCount === 1 ? '' : 's'
+                            } (90+ days out)`
+                          : `展开其余 ${hiddenFeeCount} 张远期年费卡（90 天后）`}
                         <ChevronDown className="w-3.5 h-3.5" />
                       </>
                     )}

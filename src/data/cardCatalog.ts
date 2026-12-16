@@ -1,4 +1,4 @@
-import type { CatalogCard, IssuerId } from '../types';
+import type { CatalogCard, IssuerId, Language } from '../types';
 
 export const ISSUER_LABELS: Record<IssuerId, string> = {
   Chase: 'Chase',
@@ -13,6 +13,32 @@ export const ISSUER_LABELS: Record<IssuerId, string> = {
   Bilt: 'Bilt (Cardless)',
   Other: '其他银行',
 };
+
+export const ISSUER_LABELS_EN: Record<IssuerId, string> = {
+  Chase: 'Chase',
+  Amex: 'Amex',
+  Citi: 'Citi',
+  BoA: 'BoA',
+  CapitalOne: 'Capital One',
+  USBank: 'U.S. Bank',
+  WellsFargo: 'Wells Fargo',
+  Barclays: 'Barclays',
+  Discover: 'Discover',
+  Bilt: 'Bilt (Cardless)',
+  Other: 'Other',
+};
+
+export function getIssuerLabel(issuer: IssuerId, lang: Language = 'zh'): string {
+  return lang === 'en' ? ISSUER_LABELS_EN[issuer] : ISSUER_LABELS[issuer];
+}
+
+export function getCatalogCardName(card: CatalogCard, lang: Language = 'zh'): string {
+  return lang === 'en' ? card.nameEn ?? card.name : card.name;
+}
+
+export function getCatalogCardDowngrade(card: CatalogCard, lang: Language = 'zh'): string {
+  return lang === 'en' ? card.downgradeToEn : card.downgradeTo;
+}
 
 const NEUTRAL_ISSUER_BADGE = 'bg-zinc-100 text-zinc-700 border-zinc-200/80';
 
@@ -31,7 +57,7 @@ export const ISSUER_BADGE_COLORS: Record<IssuerId, string> = {
 };
 
 /**
- * 2026.12 Verified US Credit Card Catalog (95+ Mainstream & Churning Cards, DoC & USCardForum Audited)
+ * 2026.12 Verified US Credit Card Catalog (96 Mainstream & Churning Cards, DoC & USCardForum Audited)
  */
 export const CARD_CATALOG: CatalogCard[] = [
   // ================= CHASE PERSONAL =================
@@ -44,6 +70,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 795,
     reportsToPersonal: true,
     downgradeTo: '老版 Freedom (Visa) / CFF / CFU',
+    downgradeToEn: 'Classic Freedom (Visa) / CFF / CFU',
     family: 'chase_sapphire',
   },
   {
@@ -55,6 +82,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: '老版 Freedom (Visa) / CFF / CFU',
+    downgradeToEn: 'Classic Freedom (Visa) / CFF / CFU',
     family: 'chase_sapphire',
   },
   {
@@ -66,6 +94,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
   },
   {
     id: 'chase-cfu',
@@ -76,16 +105,19 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
   },
   {
     id: 'chase-freedom-og',
     name: 'Chase Freedom (老版 Visa 5% · 仅限转卡)',
+    nameEn: 'Chase Freedom (Classic Visa 5% · PC Only)',
     issuer: 'Chase',
     aliases: ['og freedom', 'classic freedom', '老版freedom', '老freedom'],
     kind: 'personal',
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费 Costco 季度 5% Visa 神卡',
+    downgradeToEn: '$0 AF rotating 5% Visa (works at Costco)',
     discontinued: true,
   },
   {
@@ -97,6 +129,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '满1年可自动或电话转 CFU / CFF',
+    downgradeToEn: 'Auto-upgrades or PC to CFU / CFF after 12 months',
   },
   {
     id: 'chase-hyatt',
@@ -107,6 +140,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: '无免年费版（送 C4 FN 通常长持）',
+    downgradeToEn: 'No $0 AF downgrade (annual Cat 1–4 FN keeper)',
   },
   {
     id: 'chase-ihg-premier',
@@ -117,6 +151,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 99,
     reportsToPersonal: true,
     downgradeTo: 'IHG Traveler (无年费)',
+    downgradeToEn: 'IHG Traveler ($0 AF)',
     family: 'chase_ihg',
   },
   {
@@ -128,6 +163,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费（注意与 IHG Premier 同属个人 IHG 互斥）',
+    downgradeToEn: '$0 AF (blocks IHG Premier personal SUB while held)',
     family: 'chase_ihg',
   },
   {
@@ -139,6 +175,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: 'Marriott Bold ($0) 或满1年且额度≥$10k 升栗子 Ritz',
+    downgradeToEn: 'Marriott Bold ($0) or upgrade to Ritz-Carlton after 1 yr ($10k+ CL)',
     family: 'chase_marriott',
   },
   {
@@ -150,6 +187,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 250,
     reportsToPersonal: true,
     downgradeTo: 'Marriott Bold ($0) / Boundless ($95) 或满1年且额度≥$10k 升栗子',
+    downgradeToEn: 'Marriott Bold ($0) / Boundless ($95) or upgrade to Ritz after 1 yr ($10k+ CL)',
     family: 'chase_marriott',
   },
   {
@@ -161,17 +199,20 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费（注意占万豪系持卡互斥）',
+    downgradeToEn: '$0 AF (note: holding blocks Marriott family SUBs)',
     family: 'chase_marriott',
   },
   {
     id: 'chase-ritz',
     name: 'Chase Ritz-Carlton (栗子卡 · 转卡专属)',
+    nameEn: 'Chase Ritz-Carlton (Product Change Only)',
     issuer: 'Chase',
     aliases: ['ritz', '栗子', '丽思卡尔顿', 'ritz-carlton'],
     kind: 'personal',
     annualFee: 450,
     reportsToPersonal: true,
     downgradeTo: 'Marriott Bold ($0) / Boundless ($95)',
+    downgradeToEn: 'Marriott Bold ($0) / Boundless ($95)',
     family: 'chase_ritz',
     discontinued: true,
   },
@@ -184,6 +225,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持（与 Explorer/Quest 开卡礼互不影响）',
+    downgradeToEn: '$0 AF — keep open (does not block Explorer/Quest SUB)',
     family: 'chase_united',
   },
   {
@@ -195,6 +237,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 150,
     reportsToPersonal: true,
     downgradeTo: 'United Gateway (无年费)',
+    downgradeToEn: 'United Gateway ($0 AF)',
     family: 'chase_united',
   },
   {
@@ -206,6 +249,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 350,
     reportsToPersonal: true,
     downgradeTo: 'United Gateway (无年费)',
+    downgradeToEn: 'United Gateway ($0 AF)',
     family: 'chase_united',
   },
   {
@@ -217,6 +261,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 695,
     reportsToPersonal: true,
     downgradeTo: 'United Gateway (无年费)',
+    downgradeToEn: 'United Gateway ($0 AF)',
     family: 'chase_united',
   },
   {
@@ -228,6 +273,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: '无免年费降级选项',
+    downgradeToEn: 'No $0 AF downgrade path',
   },
   {
     id: 'chase-ba',
@@ -238,6 +284,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: '无免年费版（与 Iberia / Aer Lingus 彼此独立可双吃）',
+    downgradeToEn: 'No $0 AF version (SUB independent from Iberia / Aer Lingus)',
     family: 'chase_avios',
   },
   {
@@ -249,6 +296,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: '无免年费版（与英航 BA 卡开卡奖彼此独立）',
+    downgradeToEn: 'No $0 AF version (SUB independent from BA / Aer Lingus)',
     family: 'chase_avios',
   },
   {
@@ -260,6 +308,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: '无免年费版（与 BA / Iberia 彼此独立）',
+    downgradeToEn: 'No $0 AF version (SUB independent from BA / Iberia)',
     family: 'chase_avios',
   },
   {
@@ -271,6 +320,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 99,
     reportsToPersonal: true,
     downgradeTo: '无免年费降级选项',
+    downgradeToEn: 'No $0 AF downgrade path',
     family: 'chase_southwest',
   },
   {
@@ -282,6 +332,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 149,
     reportsToPersonal: true,
     downgradeTo: '可降 Southwest Plus ($99) 或关卡',
+    downgradeToEn: 'Downgrade to Southwest Plus ($99) or close',
     family: 'chase_southwest',
   },
   {
@@ -293,6 +344,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 229,
     reportsToPersonal: true,
     downgradeTo: '可降 Southwest Plus ($99) 或关卡',
+    downgradeToEn: 'Downgrade to Southwest Plus ($99) or close',
     family: 'chase_southwest',
   },
   {
@@ -304,6 +356,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
   },
   {
     id: 'chase-instacart',
@@ -314,6 +367,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费',
+    downgradeToEn: '$0 AF',
   },
   {
     id: 'chase-doordash',
@@ -324,6 +378,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: '无免年费降级选项',
+    downgradeToEn: 'No $0 AF downgrade path',
   },
 
   // ================= CHASE BUSINESS =================
@@ -336,6 +391,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 795,
     reportsToPersonal: false,
     downgradeTo: 'Ink Cash (CIC) / Ink Unlimited (CIU)',
+    downgradeToEn: 'Ink Cash (CIC) / Ink Unlimited (CIU)',
     family: 'chase_ink',
   },
   {
@@ -347,6 +403,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: false,
     downgradeTo: '无年费长持（不占 5/24）',
+    downgradeToEn: '$0 AF — keep open (does not count toward 5/24)',
     family: 'chase_ink',
   },
   {
@@ -358,6 +415,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: false,
     downgradeTo: '无年费长持（不占 5/24）',
+    downgradeToEn: '$0 AF — keep open (does not count toward 5/24)',
     family: 'chase_ink',
   },
   {
@@ -369,6 +427,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: false,
     downgradeTo: 'Ink Cash (CIC) / Ink Unlimited (CIU)',
+    downgradeToEn: 'Ink Cash (CIC) / Ink Unlimited (CIU)',
     family: 'chase_ink',
   },
   {
@@ -380,6 +439,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 195,
     reportsToPersonal: false,
     downgradeTo: '不可转普通 UR 体系，仅可关卡或续持',
+    downgradeToEn: 'Cannot PC to regular UR Ink cards — close or keep',
     family: 'chase_ink',
   },
   {
@@ -391,6 +451,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 199,
     reportsToPersonal: false,
     downgradeTo: '无免年费商业版（满1年可关）',
+    downgradeToEn: 'No $0 AF business version (close after 1 yr)',
   },
   {
     id: 'chase-ihg-biz',
@@ -401,6 +462,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 99,
     reportsToPersonal: false,
     downgradeTo: '与个人 IHG 独立不互斥（满1年可关）',
+    downgradeToEn: 'Independent from personal IHG cards (close after 1 yr)',
   },
   {
     id: 'chase-ua-biz',
@@ -411,6 +473,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 150,
     reportsToPersonal: false,
     downgradeTo: '无免年费商业版（满1年可关）',
+    downgradeToEn: 'No $0 AF business version (close after 1 yr)',
   },
   {
     id: 'chase-sw-perf-biz',
@@ -421,6 +484,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 299,
     reportsToPersonal: false,
     downgradeTo: '可降 Southwest Premier Business ($149) 或关卡',
+    downgradeToEn: 'Downgrade to Southwest Premier Business ($149) or close',
   },
   {
     id: 'chase-sw-prem-biz',
@@ -431,12 +495,14 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 149,
     reportsToPersonal: false,
     downgradeTo: '无免年费版（冲西南伴飞票神器）',
+    downgradeToEn: 'No $0 AF version (great for Companion Pass pairing)',
   },
 
   // ================= AMEX PERSONAL CHARGE =================
   {
     id: 'amex-plat',
     name: 'Amex Platinum (个人白金)',
+    nameEn: 'Amex Platinum (Personal)',
     issuer: 'Amex',
     aliases: ['amex plat', 'plat', 'platinum', '普白', '白金'],
     kind: 'personal',
@@ -444,12 +510,14 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'charge',
     reportsToPersonal: true,
     downgradeTo: '无免年费降级（可谈 Retention 或降 Gold $325 / Green $150）',
+    downgradeToEn: 'No $0 AF downgrade (ask for Retention or PC to Gold $325 / Green $150)',
     family: 'amex_mr_charge',
     tierRank: 3,
   },
   {
     id: 'amex-plat-schwab',
     name: 'Amex Platinum for Charles Schwab (嘉信白)',
+    nameEn: 'Amex Platinum for Charles Schwab',
     issuer: 'Amex',
     aliases: ['schwab plat', 'plat schwab', 'schwab platinum', 'charles schwab', '嘉信白'],
     kind: 'personal',
@@ -457,12 +525,14 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'charge',
     reportsToPersonal: true,
     downgradeTo: '不可转普通金/绿，仅可谈 Retention 或满1年关卡',
+    downgradeToEn: 'Cannot PC to vanilla Gold/Green — ask for Retention or close after 1 yr',
     family: 'amex_mr_charge',
     tierRank: 3,
   },
   {
     id: 'amex-plat-ms',
     name: 'Amex Platinum for Morgan Stanley (大摩白)',
+    nameEn: 'Amex Platinum for Morgan Stanley',
     issuer: 'Amex',
     aliases: ['ms plat', 'plat morgan stanley', 'morgan stanley', 'morgan stanley platinum', '大摩白'],
     kind: 'personal',
@@ -470,12 +540,14 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'charge',
     reportsToPersonal: true,
     downgradeTo: '不可转普通金/绿，仅可续持或满1年关卡',
+    downgradeToEn: 'Cannot PC to vanilla Gold/Green — keep or close after 1 yr',
     family: 'amex_mr_charge',
     tierRank: 3,
   },
   {
     id: 'amex-gold',
     name: 'Amex Gold (个人金卡)',
+    nameEn: 'Amex Gold (Personal)',
     issuer: 'Amex',
     aliases: ['gold', '金卡', '美运金'],
     kind: 'personal',
@@ -483,12 +555,14 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'charge',
     reportsToPersonal: true,
     downgradeTo: '无免年费降级（仅可降 Green $150 或谈 Retention/关卡）',
+    downgradeToEn: 'No $0 AF downgrade (PC to Green $150, ask for Retention, or close)',
     family: 'amex_mr_charge',
     tierRank: 2,
   },
   {
     id: 'amex-green',
     name: 'Amex Green (个人绿卡)',
+    nameEn: 'Amex Green (Personal)',
     issuer: 'Amex',
     aliases: ['green', '绿卡'],
     kind: 'personal',
@@ -496,6 +570,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'charge',
     reportsToPersonal: true,
     downgradeTo: '无免年费降级（满 365 天后关卡或升金/白）',
+    downgradeToEn: 'No $0 AF downgrade (close after 365 days or upgrade to Gold/Plat)',
     family: 'amex_mr_charge',
     tierRank: 1,
   },
@@ -511,6 +586,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: true,
     downgradeTo: 'Hilton Honors 无年费版',
+    downgradeToEn: 'Hilton Honors ($0 AF)',
     family: 'amex_hilton',
   },
   {
@@ -523,11 +599,13 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: true,
     downgradeTo: 'Hilton Honors 无年费版（或升级多持 Aspire）',
+    downgradeToEn: 'Hilton Honors ($0 AF) or upgrade to stack multiple Aspires',
     family: 'amex_hilton',
   },
   {
     id: 'amex-hilton',
     name: 'Amex Hilton Honors (无年费)',
+    nameEn: 'Amex Hilton Honors ($0 AF)',
     issuer: 'Amex',
     aliases: ['hilton no fee', '希尔顿无年费'],
     kind: 'personal',
@@ -535,11 +613,13 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: true,
     downgradeTo: '无年费（占 Amex 5 信用卡槽）',
+    downgradeToEn: '$0 AF (occupies 1 of 5 Amex credit card slots)',
     family: 'amex_hilton',
   },
   {
     id: 'amex-brilliant',
     name: 'Amex Marriott Bonvoy Brilliant (大聪明)',
+    nameEn: 'Amex Marriott Bonvoy Brilliant',
     issuer: 'Amex',
     aliases: ['brilliant', '大聪明'],
     kind: 'personal',
@@ -547,6 +627,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: true,
     downgradeTo: 'Amex Marriott ($95 转卡专属版) 或 Bevy ($250)',
+    downgradeToEn: 'Legacy Amex Marriott ($95 PC-only) or Bevy ($250)',
     family: 'amex_marriott',
     tierRank: 3,
   },
@@ -560,12 +641,14 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: true,
     downgradeTo: 'Amex Marriott ($95 转卡版) 或满1年关卡',
+    downgradeToEn: 'Legacy Amex Marriott ($95 PC-only) or close after 1 yr',
     family: 'amex_marriott',
     tierRank: 2,
   },
   {
     id: 'amex-marriott-legacy',
     name: 'Amex Marriott Bonvoy ($95 老版 SPG / 转卡版)',
+    nameEn: 'Amex Marriott Bonvoy ($95 Legacy SPG / PC Only)',
     issuer: 'Amex',
     aliases: ['amex marriott 95', 'spg', '老版amex万豪'],
     kind: 'personal',
@@ -573,6 +656,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: true,
     downgradeTo: '无免年费版（注意：在用期间始终锁死 Chase Boundless 开卡礼！）',
+    downgradeToEn: 'No $0 AF version (Note: keeping open permanently blocks Chase Boundless SUB!)',
     family: 'amex_marriott',
     discontinued: true,
   },
@@ -586,6 +670,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: true,
     downgradeTo: '无年费长持（留意升 BCP 有时会被部分算法误读日期）',
+    downgradeToEn: '$0 AF — keep open (upgrade offers to BCP often available)',
     family: 'amex_blue_cash',
     tierRank: 1,
   },
@@ -599,12 +684,14 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: true,
     downgradeTo: 'Blue Cash Everyday (BCE 无年费)',
+    downgradeToEn: 'Blue Cash Everyday (BCE · $0 AF)',
     family: 'amex_blue_cash',
     tierRank: 2,
   },
   {
     id: 'amex-everyday',
     name: 'Amex EveryDay / Preferred (ED/EDP · 已绝版)',
+    nameEn: 'Amex EveryDay / Preferred (ED/EDP · Discontinued)',
     issuer: 'Amex',
     aliases: ['amex everyday', 'edp'],
     kind: 'personal',
@@ -612,6 +699,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: true,
     downgradeTo: '已停发无年费保 MR 绝版卡（占 1 个信用卡槽）',
+    downgradeToEn: 'Discontinued $0 AF MR-keeping card (uses 1 credit card slot)',
     discontinued: true,
   },
   {
@@ -624,6 +712,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: true,
     downgradeTo: '无年费（占 Amex 5 信用卡槽）',
+    downgradeToEn: '$0 AF (occupies 1 of 5 Amex credit card slots)',
     family: 'amex_delta',
     tierRank: 1,
   },
@@ -637,6 +726,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: true,
     downgradeTo: 'Delta SkyMiles Blue (无年费)',
+    downgradeToEn: 'Delta SkyMiles Blue ($0 AF)',
     family: 'amex_delta',
     tierRank: 2,
   },
@@ -650,6 +740,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: true,
     downgradeTo: 'Delta SkyMiles Blue (无年费)',
+    downgradeToEn: 'Delta SkyMiles Blue ($0 AF)',
     family: 'amex_delta',
     tierRank: 3,
   },
@@ -663,6 +754,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: true,
     downgradeTo: 'Delta SkyMiles Blue (无年费)',
+    downgradeToEn: 'Delta SkyMiles Blue ($0 AF)',
     family: 'amex_delta',
     tierRank: 4,
   },
@@ -671,6 +763,7 @@ export const CARD_CATALOG: CatalogCard[] = [
   {
     id: 'amex-biz-plat',
     name: 'Amex Business Platinum (商白)',
+    nameEn: 'Amex Business Platinum',
     issuer: 'Amex',
     aliases: ['biz plat', 'plat business', 'platinum business', '商白', 'business platinum'],
     kind: 'business',
@@ -678,10 +771,12 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'charge',
     reportsToPersonal: false,
     downgradeTo: '无免年费降级（满 365 天后关卡或降商金/商绿）',
+    downgradeToEn: 'No $0 AF downgrade (close after 365 days or PC to Biz Gold/Green)',
   },
   {
     id: 'amex-biz-gold',
     name: 'Amex Business Gold (商金)',
+    nameEn: 'Amex Business Gold',
     issuer: 'Amex',
     aliases: ['biz gold', 'gold business', '商金', 'business gold'],
     kind: 'business',
@@ -689,10 +784,12 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'charge',
     reportsToPersonal: false,
     downgradeTo: '无免年费降级（满 365 天后关卡或升商白）',
+    downgradeToEn: 'No $0 AF downgrade (close after 365 days or upgrade to Biz Plat)',
   },
   {
     id: 'amex-biz-green',
     name: 'Amex Business Green (商绿)',
+    nameEn: 'Amex Business Green',
     issuer: 'Amex',
     aliases: ['biz green', '商绿', 'business green'],
     kind: 'business',
@@ -700,10 +797,12 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'charge',
     reportsToPersonal: false,
     downgradeTo: '无免年费降级（满 365 天后关卡）',
+    downgradeToEn: 'No $0 AF downgrade (close after 365 days)',
   },
   {
     id: 'amex-plum',
     name: 'Amex Plum Card (商业签账卡)',
+    nameEn: 'Amex Plum Card (Business Charge)',
     issuer: 'Amex',
     aliases: ['amex plum', 'plum card', 'the plum card'],
     kind: 'business',
@@ -711,6 +810,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'charge',
     reportsToPersonal: false,
     downgradeTo: '无免年费降级（占 Charge 共用 10 卡槽，满 365 天后可关）',
+    downgradeToEn: 'No $0 AF downgrade (uses 1 of 10 shared Charge slots; close after 365 days)',
   },
   {
     id: 'amex-bbp',
@@ -722,6 +822,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: false,
     downgradeTo: '无年费保 MR 点数神卡（占 5 信用卡槽）',
+    downgradeToEn: '$0 AF MR-keeping staple (uses 1 of 5 credit card slots)',
   },
   {
     id: 'amex-hilton-biz',
@@ -733,6 +834,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: false,
     downgradeTo: '无免年费商业版（满1年可关释放 5 卡槽）',
+    downgradeToEn: 'No $0 AF business version (close after 1 yr to free credit slot)',
     family: 'amex_hilton',
   },
   {
@@ -745,6 +847,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: false,
     downgradeTo: '无免年费商业版（唯一可叠加个人万豪房晚的商卡）',
+    downgradeToEn: 'No $0 AF version (stacks +15 EQNs on top of personal Marriott cards)',
     family: 'amex_marriott',
     tierRank: 1,
   },
@@ -758,6 +861,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: false,
     downgradeTo: '无免年费商业版（满1年可关释放卡槽）',
+    downgradeToEn: 'No $0 AF business version (close after 1 yr to free credit slot)',
     family: 'amex_delta_biz',
     tierRank: 1,
   },
@@ -771,6 +875,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: false,
     downgradeTo: '可降 Delta Gold Biz ($150) 或满1年关卡',
+    downgradeToEn: 'Downgrade to Delta Gold Biz ($150) or close after 1 yr',
     family: 'amex_delta_biz',
     tierRank: 2,
   },
@@ -784,6 +889,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     amexSlot: 'credit',
     reportsToPersonal: false,
     downgradeTo: '可降 Delta Gold Biz ($150) 或满1年关卡',
+    downgradeToEn: 'Downgrade to Delta Gold Biz ($150) or close after 1 yr',
     family: 'amex_delta_biz',
     tierRank: 3,
   },
@@ -798,6 +904,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 595,
     reportsToPersonal: true,
     downgradeTo: 'Citi Strata ($0) / Custom Cash / Double Cash',
+    downgradeToEn: 'Citi Strata ($0) / Custom Cash / Double Cash',
     family: 'citi_strata',
   },
   {
@@ -809,17 +916,20 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: 'Citi Strata ($0) / Custom Cash / Double Cash',
+    downgradeToEn: 'Citi Strata ($0) / Custom Cash / Double Cash',
     family: 'citi_strata',
   },
   {
     id: 'citi-strata',
     name: 'Citi Strata (无年费 · 原 Rewards+)',
+    nameEn: 'Citi Strata ($0 AF · Formerly Rewards+)',
     issuer: 'Citi',
     aliases: ['citi strata', 'rewards+'],
     kind: 'personal',
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
     family: 'citi_strata',
   },
   {
@@ -831,6 +941,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持（可由 TYP 系转卡多持）',
+    downgradeToEn: '$0 AF — keep open (stack extra copies via PC from Strata/Double Cash)',
   },
   {
     id: 'citi-double-cash',
@@ -841,6 +952,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
   },
   {
     id: 'citi-aa-mileup',
@@ -851,6 +963,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费 AA 降级终点卡',
+    downgradeToEn: '$0 AF AAdvantage downgrade target',
     family: 'citi_aa',
   },
   {
@@ -862,6 +975,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 99,
     reportsToPersonal: true,
     downgradeTo: 'AAdvantage MileUp ($0)（近期跨系转 Custom Cash 已收紧）',
+    downgradeToEn: 'AAdvantage MileUp ($0) (cross-family PC to Custom Cash restricted)',
     family: 'citi_aa',
   },
   {
@@ -873,6 +987,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 350,
     reportsToPersonal: true,
     downgradeTo: 'AAdvantage MileUp ($0)（近期跨系转 Custom Cash 已收紧）',
+    downgradeToEn: 'AAdvantage MileUp ($0) (cross-family PC to Custom Cash restricted)',
     family: 'citi_aa',
   },
   {
@@ -884,6 +999,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 695,
     reportsToPersonal: true,
     downgradeTo: 'AAdvantage MileUp ($0)（近期跨系转 Custom Cash 已收紧）',
+    downgradeToEn: 'AAdvantage MileUp ($0) (cross-family PC to Custom Cash restricted)',
     family: 'citi_aa',
   },
   {
@@ -895,16 +1011,19 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费（禁转出其他 Citi 卡，退 Costco 会员即自动销卡）',
+    downgradeToEn: '$0 AF (cannot PC to other Citi cards; cancels if Costco membership ends)',
   },
   {
     id: 'citi-syw-legacy',
     name: 'Citi ThankYou MC (原 Shop Your Way · 已绝版)',
+    nameEn: 'Citi ThankYou MC (Formerly Shop Your Way · Discontinued)',
     issuer: 'Citi',
     aliases: ['citi syw', 'citi thankyou mastercard'],
     kind: 'personal',
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '原 Citi SYW 已于 2025 底自动转为 ThankYou MC',
+    downgradeToEn: 'Former Citi SYW auto-converted to Citi ThankYou MC in late 2025',
     discontinued: true,
   },
   {
@@ -916,6 +1035,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 99,
     reportsToPersonal: false,
     downgradeTo: '无免年费商业版（满1年可关，留意商业卡 1/95）',
+    downgradeToEn: 'No $0 AF business version (close after 1 yr; note 1/95 biz rule)',
   },
 
   // ================= BOA =================
@@ -928,16 +1048,19 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
   },
   {
     id: 'boa-123-affiliate',
     name: 'BoA 联名马甲 123 (Komen / 校友版)',
+    nameEn: 'BoA Affiliate Customized Cash (Komen / Alumni 123)',
     issuer: 'BoA',
-    aliases: ['komen 123', '马甲123', 'komen', 'boa nyu', 'nyu'],
+    aliases: ['komen 123', '马甲123', 'komen', 'boa nyu', 'nyu', 'affiliate customized cash'],
     kind: 'personal',
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '绕开原版 123 的 24 个月同卡限制多持神卡',
+    downgradeToEn: '$0 AF — bypasses vanilla 123 24-month rule to stack multiple 3% cards',
   },
   {
     id: 'boa-ucr',
@@ -948,6 +1071,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
   },
   {
     id: 'boa-tr',
@@ -958,6 +1082,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费免 FTF 长持（或转无 FTF 123）',
+    downgradeToEn: '$0 AF, 0% FTF — keep open (or PC to no-FTF 123)',
   },
   {
     id: 'boa-pr',
@@ -968,6 +1093,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: 'BoA Travel Rewards (保留 0% FTF) / BoA 123',
+    downgradeToEn: 'BoA Travel Rewards (retains 0% FTF) / BoA 123',
   },
   {
     id: 'boa-pre',
@@ -978,16 +1104,19 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 550,
     reportsToPersonal: true,
     downgradeTo: 'BoA Travel Rewards (0% FTF) / BoA 123',
+    downgradeToEn: 'BoA Travel Rewards (0% FTF) / BoA 123',
   },
   {
     id: 'boa-atmos-ascent',
     name: 'BoA Atmos Rewards Ascent (原 Alaska)',
+    nameEn: 'BoA Atmos Rewards Ascent (Formerly Alaska)',
     issuer: 'BoA',
     aliases: ['alaska', 'atmos', 'atmos ascent', '阿拉斯加'],
     kind: 'personal',
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: '可尝试电话转 BoA 123 (YMMV) 或满1年关卡',
+    downgradeToEn: 'Try phone PC to BoA 123 (YMMV) or close after 1 yr',
     family: 'boa_atmos',
   },
   {
@@ -999,6 +1128,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 395,
     reportsToPersonal: true,
     downgradeTo: '可降 Atmos Ascent ($95) 或尝试转 123',
+    downgradeToEn: 'Downgrade to Atmos Ascent ($95) or try PC to BoA 123',
     family: 'boa_atmos',
   },
   {
@@ -1010,6 +1140,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: false,
     downgradeTo: '无免年费版（不占 5/24）',
+    downgradeToEn: 'No $0 AF version (does not count toward 5/24)',
   },
   {
     id: 'boa-biz-123',
@@ -1020,6 +1151,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: false,
     downgradeTo: '无年费商业卡（不占 5/24）',
+    downgradeToEn: '$0 AF business card (does not count toward 5/24)',
   },
 
   // ================= CAPITAL ONE =================
@@ -1032,6 +1164,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 395,
     reportsToPersonal: true,
     downgradeTo: 'VentureOne ($0) / Quicksilver（查网银内 Upgrade 自助链接）',
+    downgradeToEn: 'VentureOne ($0) / Quicksilver (check online Upgrade Offers link)',
     family: 'c1_venture',
     tierRank: 3,
   },
@@ -1044,6 +1177,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: 'VentureOne / Quicksilver (无年费)',
+    downgradeToEn: 'VentureOne / Quicksilver ($0 AF)',
     family: 'c1_venture',
     tierRank: 2,
   },
@@ -1056,6 +1190,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
     family: 'c1_venture',
     tierRank: 1,
   },
@@ -1068,6 +1203,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
   },
   {
     id: 'c1-quicksilver',
@@ -1078,6 +1214,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
   },
   {
     id: 'c1-vx-biz',
@@ -1088,6 +1225,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 395,
     reportsToPersonal: false,
     downgradeTo: 'Charge 商卡正常还款不上个人信报（无免年费降级）',
+    downgradeToEn: 'Charge biz card — does not report to personal bureaus (no $0 AF PC)',
   },
   {
     id: 'c1-spark-cash-plus',
@@ -1098,38 +1236,45 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 150,
     reportsToPersonal: false,
     downgradeTo: 'Charge 商卡不上个人信报（年消费满 $150k 免年费）',
+    downgradeToEn: 'Charge biz card — no personal bureau reporting ($150 AF refunded at $150k spend)',
   },
   {
     id: 'c1-venture-biz',
     name: 'Capital One Venture Business ($95 · 不上个人信报)',
+    nameEn: 'Capital One Venture Business ($95 · No Personal Reporting)',
     issuer: 'CapitalOne',
     aliases: ['venture business', 'venture biz'],
     kind: 'business',
     annualFee: 95,
     reportsToPersonal: false,
     downgradeTo: '切勿轻易降无年费 VentureOne Biz（无年费版会上报个人信报！）',
+    downgradeToEn: 'Avoid PC to $0 VentureOne Biz (the $0 version reports to personal credit!)',
   },
   {
     id: 'c1-spark-select',
     name: 'Capital One Spark Select / VentureOne Biz (上个人信报!)',
+    nameEn: 'Capital One Spark Select / VentureOne Biz (Reports to Personal!)',
     issuer: 'CapitalOne',
     aliases: ['spark miles select', 'spark cash select', 'ventureone business', 'spark miles'],
     kind: 'business',
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '高危提醒：C1 无年费版/旧版 Spark 商卡上报个人信报占 5/24',
+    downgradeToEn: 'Warning: $0/legacy Spark revolving biz cards report to personal bureaus (counts in 5/24)',
   },
 
   // ================= U.S. BANK =================
   {
     id: 'usb-uar',
     name: 'U.S. Bank Altitude Reserve (UAR · 已绝版)',
+    nameEn: 'U.S. Bank Altitude Reserve (UAR · Discontinued)',
     issuer: 'USBank',
     aliases: ['uar', 'altitude reserve'],
     kind: 'personal',
     annualFee: 400,
     reportsToPersonal: true,
     downgradeTo: 'Altitude Go / Altitude Connect (均无年费)',
+    downgradeToEn: 'Altitude Go / Altitude Connect (both $0 AF)',
     discontinued: true,
   },
   {
@@ -1141,6 +1286,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
   },
   {
     id: 'usb-cash-plus',
@@ -1151,6 +1297,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
   },
   {
     id: 'usb-connect',
@@ -1161,6 +1308,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
   },
   {
     id: 'usb-go',
@@ -1171,6 +1319,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
   },
   {
     id: 'usb-kroger',
@@ -1181,6 +1330,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费 Apple Pay 5% 买菜神卡',
+    downgradeToEn: '$0 AF mobile-wallet 5% card — keep open',
   },
   {
     id: 'usb-shopper',
@@ -1191,6 +1341,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: 'U.S. Bank Cash+ / Altitude Go (无年费)',
+    downgradeToEn: 'U.S. Bank Cash+ / Altitude Go ($0 AF)',
   },
   {
     id: 'usb-triple-cash',
@@ -1201,6 +1352,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: false,
     downgradeTo: '无年费商业卡（不占 5/24）',
+    downgradeToEn: '$0 AF business card (does not count toward 5/24)',
   },
 
   // ================= BILT 2.0 (CARDLESS) =================
@@ -1213,6 +1365,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持（注意 1.0 转 2.0 算新账户占 5/24）',
+    downgradeToEn: '$0 AF — keep open (note: 1.0 → 2.0 migration reports as new account in 5/24)',
   },
   {
     id: 'bilt-obsidian',
@@ -1223,6 +1376,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: 'Bilt Blue (无年费)',
+    downgradeToEn: 'Bilt Blue ($0 AF)',
   },
   {
     id: 'bilt-palladium',
@@ -1233,6 +1387,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 495,
     reportsToPersonal: true,
     downgradeTo: 'Bilt Blue (无年费)',
+    downgradeToEn: 'Bilt Blue ($0 AF)',
   },
   {
     id: 'wf-autograph-journey',
@@ -1243,6 +1398,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: 'Wells Fargo Autograph / Active Cash (无年费)',
+    downgradeToEn: 'Wells Fargo Autograph / Active Cash ($0 AF)',
   },
   {
     id: 'wf-autograph',
@@ -1253,6 +1409,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
   },
   {
     id: 'wf-active-cash',
@@ -1263,6 +1420,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费 2% 长持',
+    downgradeToEn: '$0 AF flat 2% — keep open',
   },
   {
     id: 'wf-choice-select',
@@ -1273,6 +1431,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: true,
     downgradeTo: 'Choice Privileges ($0)（周年送 30k 点北欧日本甜点通常长持）',
+    downgradeToEn: 'Choice Privileges ($0) (30k anniversary points often justify keeping)',
   },
   {
     id: 'wf-onekey-plus',
@@ -1283,6 +1442,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 99,
     reportsToPersonal: true,
     downgradeTo: 'One Key ($0 无年费版)',
+    downgradeToEn: 'One Key ($0 AF)',
   },
   {
     id: 'wf-signify-biz',
@@ -1293,29 +1453,34 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: false,
     downgradeTo: '无年费 2% 商业卡（不上个人信报不占 5/24）',
+    downgradeToEn: '$0 AF 2% business card (no personal reporting / 5/24 impact)',
   },
 
   // ================= BARCLAYS / DISCOVER / POPULAR OTHER =================
   {
     id: 'barclays-aviator-red',
     name: 'Barclays AAdvantage Aviator Red (红飞 · 已停发转Citi)',
+    nameEn: 'Barclays AAdvantage Aviator Red (Discontinued · Migrated to Citi)',
     issuer: 'Barclays',
     aliases: ['aviator red', 'aviator', '红飞', 'barclays aa'],
     kind: 'personal',
     annualFee: 99,
     reportsToPersonal: true,
     downgradeTo: '2026.04 已整体迁至 Citi AAdvantage Platinum（可降 MileUp $0）',
+    downgradeToEn: 'Migrated to Citi AAdvantage Platinum in Apr 2026 (can PC to MileUp $0)',
     discontinued: true,
   },
   {
     id: 'barclays-uber',
     name: 'Barclays Uber Visa / View (一代神卡 · 已绝版)',
+    nameEn: 'Barclays Uber Visa / View (Discontinued)',
     issuer: 'Barclays',
     aliases: ['barclays uber', 'uber visa', 'barclays view'],
     kind: 'personal',
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费绝版纪念卡（后转 Barclays View）',
+    downgradeToEn: '$0 AF legacy card (later converted to Barclays View)',
     discontinued: true,
   },
   {
@@ -1327,6 +1492,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 99,
     reportsToPersonal: true,
     downgradeTo: '无公开免年费降级（满1年可关）',
+    downgradeToEn: 'No public $0 AF downgrade (close after 1 yr)',
   },
   {
     id: 'barclays-jetblue-plus',
@@ -1337,6 +1503,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 99,
     reportsToPersonal: true,
     downgradeTo: 'JetBlue Card ($0 无年费版)',
+    downgradeToEn: 'JetBlue Card ($0 AF)',
   },
   {
     id: 'barclays-wyndham-plus',
@@ -1347,6 +1514,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 75,
     reportsToPersonal: true,
     downgradeTo: 'Wyndham Earner ($0 无年费版)',
+    downgradeToEn: 'Wyndham Earner ($0 AF)',
   },
   {
     id: 'barclays-wyndham-biz',
@@ -1357,6 +1525,7 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 95,
     reportsToPersonal: false,
     downgradeTo: '无免年费商业版（送钻石会籍通常长持）',
+    downgradeToEn: 'No $0 AF business version (Wyndham Diamond keeper)',
   },
   {
     id: 'discover-it',
@@ -1367,26 +1536,31 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
   },
   {
     id: 'discover-biz',
     name: 'Discover it Business (上个人信报占5/24!)',
+    nameEn: 'Discover it Business (Reports to Personal / 5/24!)',
     issuer: 'Discover',
     aliases: ['discover biz', 'discover business'],
     kind: 'business',
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费（罕见上报个人信报占 5/24 的商卡）',
+    downgradeToEn: '$0 AF (rare business card that reports to personal credit & counts in 5/24)',
   },
   {
     id: 'other-td-biz',
     name: 'TD Bank Business Solutions (上个人信报占5/24!)',
+    nameEn: 'TD Bank Business Solutions (Reports to Personal / 5/24!)',
     issuer: 'Other',
     aliases: ['td business', 'td bank business'],
     kind: 'business',
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '注意 TD 商业卡会上报个人信报占 5/24',
+    downgradeToEn: 'Note: TD Bank business cards report to personal credit & count toward 5/24',
   },
   {
     id: 'other-apple-card',
@@ -1397,16 +1571,19 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费长持',
+    downgradeToEn: '$0 AF — keep open',
   },
   {
     id: 'other-fidelity',
     name: 'Fidelity Rewards Visa (2% 返现)',
+    nameEn: 'Fidelity Rewards Visa (2% Cash Back)',
     issuer: 'Other',
     aliases: ['fidelity', 'fidelity visa'],
     kind: 'personal',
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费 0% FTF 2% 长持',
+    downgradeToEn: '$0 AF, 0% FTF flat 2% — keep open',
   },
   {
     id: 'other-robinhood',
@@ -1417,15 +1594,18 @@ export const CARD_CATALOG: CatalogCard[] = [
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '需维持 Robinhood Gold 会员',
+    downgradeToEn: 'Requires active Robinhood Gold membership',
   },
   {
     id: 'other-syw-5321',
     name: 'Shop Your Way 5321 Visa (新版)',
+    nameEn: 'Shop Your Way 5321 Visa (New)',
     issuer: 'Other',
     aliases: ['syw 5321', '5321 visa'],
     kind: 'personal',
     annualFee: 0,
     reportsToPersonal: true,
     downgradeTo: '无年费（First Bank & Trust 发行新版 SYW）',
+    downgradeToEn: '$0 AF (new SYW Visa issued by First Bank & Trust)',
   },
 ];

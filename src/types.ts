@@ -1,3 +1,5 @@
+export type Language = 'zh' | 'en';
+
 export type IssuerId =
   | 'Chase'
   | 'Amex'
@@ -40,6 +42,7 @@ export type CardFamily =
 export interface CatalogCard {
   id: string;
   name: string;
+  nameEn?: string;
   issuer: IssuerId;
   aliases: string[];
   kind: 'personal' | 'business';
@@ -47,6 +50,7 @@ export interface CatalogCard {
   amexSlot?: AmexSlotType;
   reportsToPersonal: boolean;
   downgradeTo: string;
+  downgradeToEn: string;
   family?: CardFamily;
   /** Ladder rank inside upward-only families */
   tierRank?: number;
