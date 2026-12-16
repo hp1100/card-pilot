@@ -356,7 +356,7 @@ export function evaluateAllRules(profile: ProfileData, today = new Date()): {
         : ['5/24 额度充裕（注：蓝宝石已取消 48 个月旧规，CSP 与 CSR 现按各自弹窗独立判定资格）'],
   };
 
-  // 2. Amex: 4~5 Credit Slot (2026 4-slot gray rollout!), 5 Personal Charge / 10 Biz Charge split, 1/5 & 2/90
+  // 2. Amex: 4~5 Credit Slot (2026 4-slot gray rollout!), Shared 10-Charge-Card pool (~5 Personal Charge sub-cap), 1/5 & 2/90
   const amexCards = sortedNewest.filter((c) => c.issuer === 'Amex' && c.kind !== 'au');
   const openAmexCredit = amexCards.filter((c) => !c.closed && !isAmexChargeCard(c));
   const openAmexPersonalCharge = amexCards.filter(
@@ -365,6 +365,7 @@ export function evaluateAllRules(profile: ProfileData, today = new Date()): {
   const openAmexBizCharge = amexCards.filter(
     (c) => !c.closed && c.kind === 'business' && isAmexChargeCard(c)
   );
+  const openAmexTotalCharge = openAmexPersonalCharge.length + openAmexBizCharge.length;
   const amexCreditLast5 = amexCards.filter(
     (c) => !isAmexChargeCard(c) && isWithinPastDays(c.openedDate, today, 5)
   );
@@ -376,19 +377,25 @@ export function evaluateAllRules(profile: ProfileData, today = new Date()): {
     openAmexCredit.length >= 5 || amexCreditLast5.length >= 1 || amexCreditLast90.length >= 2;
   const amexWarn =
     !amexBlocked &&
-    (openAmexCredit.length === 4 || openAmexPersonalCharge.length >= 5);
+    (openAmexCredit.length === 4 ||
+      openAmexTotalCharge >= 10 ||
+      openAmexPersonalCharge.length >= 5);
 
   const amexDetails: string[] = [
-    `在用卡槽：信用卡 ${openAmexCredit.length}/5 · 个人 Charge ${openAmexPersonalCharge.length}/5 · 商卡 Charge ${openAmexBizCharge.length}/10`,
+    `在用卡槽：信用卡 ${openAmexCredit.length}/5（个人+商卡共用） · Charge 总槽 ${openAmexTotalCharge}/10（个人+商卡共用，其中个人 ${openAmexPersonalCharge.length}/5 · 商卡 ${openAmexBizCharge.length}）`,
   ];
   if (openAmexCredit.length === 4) {
     amexDetails.push(
       '4 卡槽灰度预警：2026 大量 DP 显示 Amex 将部分账户信用卡硬上限下调至 4 张（申第 5 张若拒需打 877-399-3083 关一开一）'
     );
   }
-  if (openAmexPersonalCharge.length >= 5) {
+  if (openAmexTotalCharge >= 10) {
     amexDetails.push(
-      `个人签账卡预警：个人绿/金/白金卡槽已悄然收紧至 ~5 张（当前 ${openAmexPersonalCharge.length} 张），商业 Charge 仍维持 10 张`
+      `Charge 总槽预警：个人与商业 Charge 卡共享 10 张总上限（当前合计 ${openAmexTotalCharge}/10：个人 ${openAmexPersonalCharge.length} + 商卡 ${openAmexBizCharge.length}；除极少数 NLL 破限外需先关旧卡）`
+    );
+  } else if (openAmexPersonalCharge.length >= 5) {
+    amexDetails.push(
+      `个人签账卡预警：个人绿/金/白金子上限约 ~5 张（当前 ${openAmexPersonalCharge.length}/5），个人+商业 Charge 共用总槽 ${openAmexTotalCharge}/10（剩余槽位仍可申商业 Charge）`
     );
   }
   if (amexCreditLast5.length >= 1) {
@@ -412,14 +419,14 @@ export function evaluateAllRules(profile: ProfileData, today = new Date()): {
         openAmexCredit.length >= 5 ? 'blocked' : openAmexCredit.length === 4 ? 'warn' : 'ok',
     },
     {
+      label: 'Charge 总槽',
+      value: `${openAmexTotalCharge}/10`,
+      status: openAmexTotalCharge >= 10 ? 'warn' : 'ok',
+    },
+    {
       label: '个人 Charge',
       value: `${openAmexPersonalCharge.length}/5`,
       status: openAmexPersonalCharge.length >= 5 ? 'warn' : 'ok',
-    },
-    {
-      label: '商卡 Charge',
-      value: `${openAmexBizCharge.length}/10`,
-      status: openAmexBizCharge.length >= 9 ? 'warn' : 'ok',
     },
     {
       label: '信用卡 2/90',
@@ -432,7 +439,7 @@ export function evaluateAllRules(profile: ProfileData, today = new Date()): {
   if (openAmexCredit.length >= 5) {
     amexAlerts.push({
       level: 'blocked',
-      text: '信用卡满 5 槽（绿/金/白金 Charge 不占此槽；网银关卡需 5–7 天后台释放）',
+      text: '信用卡满 5 槽（个人+商卡共用，Charge 不占此槽；网银关卡需 5–7 天后台释放）',
     });
   } else if (openAmexCredit.length === 4) {
     amexAlerts.push({
@@ -440,10 +447,15 @@ export function evaluateAllRules(profile: ProfileData, today = new Date()): {
       text: '2026 灰度 4 槽预警：申第 5 张信用卡若拒，致电 877-399-3083 人工关一开一',
     });
   }
-  if (openAmexPersonalCharge.length >= 5) {
+  if (openAmexTotalCharge >= 10) {
     amexAlerts.push({
       level: 'warn',
-      text: '个人绿/金/白金已达 ~5 张软上限（商业 Charge 仍维持 10 张）',
+      text: `Charge 共用总槽已满 ${openAmexTotalCharge}/10（个人 ${openAmexPersonalCharge.length} + 商卡 ${openAmexBizCharge.length} 共享 10 槽；仅极少数 NLL 可能破限）`,
+    });
+  } else if (openAmexPersonalCharge.length >= 5) {
+    amexAlerts.push({
+      level: 'warn',
+      text: `个人绿/金/白金已达 ~5 张子上限（个人+商卡共用总槽 ${openAmexTotalCharge}/10，剩余额度仍可申商业 Charge）`,
     });
   }
   if (amexCreditLast5.length >= 1) {
@@ -465,13 +477,17 @@ export function evaluateAllRules(profile: ProfileData, today = new Date()): {
     headline: `卡槽 ${openAmexCredit.length}/5`,
     subline:
       openAmexCredit.length >= 5
-        ? '信用卡满 5 槽（仍可申 Charge 卡）'
+        ? openAmexTotalCharge >= 10
+          ? '信用卡满 5 槽 · Charge 满 10 槽'
+          : '信用卡满 5 槽（仍可申 Charge 卡）'
         : amexCreditLast5.length >= 1
         ? '信用卡 1/5 冷却中'
         : amexCreditLast90.length >= 2
         ? '信用卡 2/90 冷却中'
         : openAmexCredit.length === 4
         ? '留意 4 卡槽灰度上限'
+        : openAmexTotalCharge >= 10
+        ? `Charge 总槽满 ${openAmexTotalCharge}/10`
         : openAmexPersonalCharge.length >= 5
         ? `个人 Charge 满 ${openAmexPersonalCharge.length}/5`
         : `2/90 正常 (${amexCreditLast90.length}/2)`,
@@ -1123,19 +1139,29 @@ export function checkTargetCardEligibility(
           )}。`,
         });
       }
-    } else if (sameAmexLast90.length === 0) {
+    } else {
       const openPersonalCharge = amexCards.filter(
         (c) => !c.closed && c.kind === 'personal' && isAmexChargeCard(c)
       );
-      if (target.kind === 'personal' && openPersonalCharge.length >= 5) {
+      const openBizCharge = amexCards.filter(
+        (c) => !c.closed && c.kind === 'business' && isAmexChargeCard(c)
+      );
+      const openTotalCharge = openPersonalCharge.length + openBizCharge.length;
+
+      if (openTotalCharge >= 10) {
         messages.push({
           level: 'warn',
-          text: `个人签账卡槽上限预警：2026 个人绿/金/白金卡槽已悄然收紧至 ~5 张（当前已有 ${openPersonalCharge.length} 张），可能触发卡槽拒信。`,
+          text: `Charge 共用 10 槽上限预警：个人与商业 Charge 卡合并共享 10 张总上限（当前已有个人 ${openPersonalCharge.length} + 商卡 ${openBizCharge.length} = ${openTotalCharge}/10），除极少数 NLL 破限外直申易拒，建议先关旧 Charge 卡。`,
         });
-      } else {
+      } else if (target.kind === 'personal' && openPersonalCharge.length >= 5) {
+        messages.push({
+          level: 'warn',
+          text: `个人签账卡子上限预警：个人绿/金/白金上限约 ~5 张（当前个人 ${openPersonalCharge.length}/5，个人+商卡共用总槽 ${openTotalCharge}/10），再申个人 Charge 易触发卡槽拒信（剩余槽位仍可申商业 Charge）。`,
+        });
+      } else if (sameAmexLast90.length === 0) {
         messages.push({
           level: 'ok',
-          text: '该卡为 Charge 卡，豁免 Amex 5 信用卡槽、1/5 与 2/90 限制。',
+          text: `该卡为 Charge 卡（当前共用总槽 ${openTotalCharge}/10，其中个人 ${openPersonalCharge.length}/5），豁免 Amex 5 信用卡槽、1/5 与 2/90 限制。`,
         });
       }
     }

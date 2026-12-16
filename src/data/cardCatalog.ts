@@ -702,6 +702,17 @@ export const CARD_CATALOG: CatalogCard[] = [
     downgradeTo: '无免年费降级（满 365 天后关卡）',
   },
   {
+    id: 'amex-plum',
+    name: 'Amex Plum Card (商业签账卡)',
+    issuer: 'Amex',
+    aliases: ['amex plum', 'plum card', 'the plum card'],
+    kind: 'business',
+    annualFee: 250,
+    amexSlot: 'charge',
+    reportsToPersonal: false,
+    downgradeTo: '无免年费降级（占 Charge 共用 10 卡槽，满 365 天后可关）',
+  },
+  {
     id: 'amex-bbp',
     name: 'Amex Blue Business Plus / Cash (BBP/BBC)',
     issuer: 'Amex',
