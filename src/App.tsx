@@ -120,10 +120,10 @@ const IssuerMark: React.FC<{ issuer: IssuerId }> = ({ issuer }) => {
       return (
         <svg
           viewBox="0 0 24 24"
-          className={`${box} ring-1 ring-inset ring-zinc-200`}
+          className={`${box} ring-1 ring-inset ring-zinc-200/90`}
           aria-hidden="true"
         >
-          <rect width="24" height="24" fill="#F8FAFC" />
+          <rect width="24" height="24" fill="#FFFFFF" />
           <g transform="translate(2.7 6.95) scale(0.14)">
             <g transform="translate(-587 0)">
               <path
@@ -152,13 +152,17 @@ const IssuerMark: React.FC<{ issuer: IssuerId }> = ({ issuer }) => {
       );
     case 'CapitalOne':
       return (
-        <svg viewBox="0 0 24 24" className={box} aria-hidden="true">
-          <rect width="24" height="24" fill="#004879" />
-          <g transform="translate(2.5 5.4) scale(0.088)">
+        <svg
+          viewBox="0 0 24 24"
+          className={`${box} ring-1 ring-inset ring-zinc-200/90`}
+          aria-hidden="true"
+        >
+          <rect width="24" height="24" fill="#FFFFFF" />
+          <g transform="translate(2.3 5.5) scale(0.088)">
             <g transform="translate(-185 0)">
               <path
                 d="M283.7,108.5h-.1c-17.8,12.6-38.8,25.8-61.5,39.7l-.9.5a.7.7,0,1,0,.8,1.1l.7-.4c19.3-10,41.4-21.9,63.6-34.2l.4-.2A24.7,24.7,0,0,1,283.7,108.5ZM400.5,13.9c-28-30.9-208.6-3.1-285.3,13.7l-1.8.4a.8.8,0,0,0-.6.8.6.6,0,0,0,.8.5l1.8-.3C179,17.7,311.3,2,339.7,30.2c8.7,8.6,6.7,19.7-3.4,32.8a25.7,25.7,0,0,1,11,15.8C386.6,52.7,413,27.7,400.5,13.9Z"
-                fill="#EF3E36"
+                fill="#D03027"
               />
             </g>
           </g>
@@ -166,9 +170,13 @@ const IssuerMark: React.FC<{ issuer: IssuerId }> = ({ issuer }) => {
       );
     default:
       return (
-        <svg viewBox="0 0 24 24" className={box} aria-hidden="true">
-          <rect width="24" height="24" fill="#0C2074" />
-          <g transform="translate(3.8 5.2) scale(0.188)">
+        <svg
+          viewBox="0 0 24 24"
+          className={`${box} ring-1 ring-inset ring-zinc-200/90`}
+          aria-hidden="true"
+        >
+          <rect width="24" height="24" fill="#FFFFFF" />
+          <g transform="translate(2.43 4.08) scale(0.22)">
             <polygon points="0 54.5 43.5 72 87 54.5 87 0 0 0 0 54.5" fill="#CF2A36" />
             <path
               d="M63.83,85.76c-1.9,3.15-6.08,4.47-9.74,4.47-8.87,0-13.85-6.45-13.85-14.21V53H51.38V73.67c0,3.52,1.9,6.3,5.86,6.3,3.74,0,6.08-2.56,6.08-6.22V53H74.46V82.9a58.43,58.43,0,0,0,.36,6.52H64.13A25.91,25.91,0,0,1,63.83,85.76Z"
