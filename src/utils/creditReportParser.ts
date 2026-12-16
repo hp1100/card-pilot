@@ -175,12 +175,15 @@ function parseFlexibleDate(text: string, allowMonthTwoDigitYear = false): string
     }
   }
 
-  // Field-bound MM/YY (e.g. TransUnion "Opened: 03/25", leading-zero month only so "5/24" never matches)
+  // Field-bound MM/YY (e.g. TransUnion "Opened: 8/05", "Opened: 12/04", Tri-Merge "OPENED: 08/21" or "OPENED: 04/23 $118610", "Closed: 5/02 F")
+  // Note: allowMonthTwoDigitYear is ONLY true inside field-bound Date Opened / Closed / Status Updated values, never on free prose.
   if (allowMonthTwoDigitYear) {
-    m = clean.match(/^(0[1-9]|1[0-2])[-/](\d{2})$/);
+    m = clean.match(
+      /^(?:([1-9]|0[1-9]|1[0-2])\/(\d{2})|(0[1-9]|1[0-2])-(\d{2}))(?=$|\s+(?:[A-Z]\b|\$))/i
+    );
     if (m) {
-      const mo = Number(m[1]);
-      const rawY = Number(m[2]);
+      const mo = Number(m[1] || m[3]);
+      const rawY = Number(m[2] || m[4]);
       const yr = rawY >= 70 ? 1900 + rawY : 2000 + rawY;
       return `${yr}-${String(mo).padStart(2, '0')}-01`;
     }
@@ -367,9 +370,9 @@ const GENERIC_FURNISHER_RULES: {
     label: 'Target Circle Card',
   },
 
-  // Major Multi-Card Bank Furnishers (including Equifax 20–22 char truncated subscriber codes)
+  // Major Multi-Card Bank Furnishers (including Equifax/Tri-Merge 12–22 char truncated subscriber codes)
   {
-    pattern: /^(?:jpmcb(?:\s*-?\s*card(?:\s+s(?:er)?v(?:ice)?s?)?)?|chase\s+card(?:\s+s(?:er)?v(?:ice)?s?)?|chase\s+b(?:an)?k(?:\s+usa)?(?:,?\s*n\.?a\.?)?|jpmorgan\s+chase(?:\s+b(?:an)?k)?)$/i,
+    pattern: /^(?:chase|jpmcb(?:\s*-?\s*card(?:\s+s(?:er)?v(?:ice)?s?)?)?|chase\s+card(?:\s+s(?:er)?v(?:ice)?s?)?|chase\s+b(?:an)?k(?:\s+usa)?(?:,?\s*n\.?a\.?)?|jpmorgan\s+chase(?:\s+b(?:an)?k)?)$/i,
     issuer: 'Chase',
     cardOnly: true,
     label: 'Chase',
@@ -387,7 +390,7 @@ const GENERIC_FURNISHER_RULES: {
     label: 'Citi',
   },
   {
-    pattern: /^(?:cbna|citibank(?:\s+n\.?a\.?|\s*,?\s*n\.?a\.?|\s+sd)?|citicorp|citi)$/i,
+    pattern: /^(?:cbna|citibank(?:\s+n\.?a\.?|\s*,?\s*n\.?a\.?|\s+sd(?:\s*,?\s*n\.?a\.?)?)?|citicorp|citi)$/i,
     issuer: 'Citi',
     cardOnly: false,
     label: 'Citi',
@@ -399,13 +402,13 @@ const GENERIC_FURNISHER_RULES: {
     label: 'BoA',
   },
   {
-    pattern: /^(?:bk\s+of\s+amer(?:ica)?|bank\s+of\s+amer(?:ica)?(?:,?\s*n\.?a\.?)?|boa)$/i,
+    pattern: /^(?:bk\s+of\s+amer(?:ica)?|bank\s+of\s+amer(?:ica)?(?:,?\s*n\.?a\.?)?|bankamerica|boa)$/i,
     issuer: 'BoA',
     cardOnly: false,
     label: 'BoA',
   },
   {
-    pattern: /^(?:capital\s+one(?:\s*,?\s*n\.?a\.?|\s+b(?:an)?k(?:\s+usa)?(?:\s*,?\s*n\.?(?:a\.?)?)?)?|cap(?:ital)?\s*1|cap\s+one)$/i,
+    pattern: /^(?:capital\s+one(?:\s*,?\s*n\.?a\.?|\s+b(?:an)?k(?:\s+usa)?(?:\s*,?\s*n\.?(?:a\.?)?)?)?|cap(?:ital)?\s*(?:1|one)(?:\s+b(?:an)?k)?)$/i,
     issuer: 'CapitalOne',
     cardOnly: false,
     label: 'Capital One',
@@ -429,7 +432,7 @@ const GENERIC_FURNISHER_RULES: {
     label: 'Wells Fargo',
   },
   {
-    pattern: /^(?:barclays(?:\s+b(?:an)?k(?:\s+de(?:laware)?)?)?|barclaycard(?:\s+us)?|barclays\s+us)$/i,
+    pattern: /^(?:barclays(?:\s+b(?:an)?k(?:\s+de(?:lawa(?:re)?)?)?)?|brclysbankde|barclaycard(?:\s+us)?|barclays\s+us)$/i,
     issuer: 'Barclays',
     cardOnly: true,
     label: 'Barclays',
@@ -447,7 +450,7 @@ const GENERIC_FURNISHER_RULES: {
     label: 'Bilt (Cardless)',
   },
   {
-    pattern: /^(?:syncb\s*\/\s*[a-z0-9 &'./-]+|synchrony\s*b(?:an)?k(?:\s*\/\s*[a-z0-9 &'./-]+)?)$/i,
+    pattern: /^(?:(?:syncb|gemb)\s*\/\s*[a-z0-9 &'./-]+|synchrony\s*b(?:an)?k(?:\s*\/\s*[a-z0-9 &'./-]+)?)$/i,
     issuer: 'Other',
     cardOnly: true,
     label: 'Synchrony',
@@ -466,13 +469,26 @@ const GENERIC_FURNISHER_RULES: {
   },
 ];
 
-// Non-card lenders that MUST still trigger a block boundary so they never merge into the preceding credit card block
+// Non-card lenders & debt-buyer collection agencies that MUST still trigger a block boundary and reject as non-card
 const KNOWN_NON_CARD_LENDER_HEADER_RE =
-  /^(?:toyota\s+motor\s+credit|honda\s+finance|american\s+honda\s+finance|ally\s+financial|ford\s+motor\s+credit|gm\s+financial|nissan\s+motor\s+acceptance|bmw\s+fin(?:ancial)?(?:\s+s(?:er)?v(?:ice)?s?)?|mercedes[\s-]+benz\s+fin(?:ancia(?:l)?)?(?:\s+s(?:er)?v(?:ice)?s?)?|tesla\s+finance|vw\s+credit|hyundai\s+capital|capital\s+one\s+auto(?:\s+finance)?|jpmcb\s+auto|jpmcb\s+home\s+lending|chase\s+auto|wfhm|wells\s+fargo\s+home\s+mortgage|wells\s+fargo\s+auto|rocket\s+mortgage|united\s+wholesale\s+mortgage|pennymac|mr\.?\s*cooper|loancare|freedom\s+mortgage|dept\s+of\s+ed(?:\/[a-z0-9 ]+)?|us\s+dept\s+of\s+ed(?:\/[a-z0-9 ]+)?|nelnet|aidvantage|mohela|navient|edfinancial|sallie\s+mae|salmae(?:\/[a-z0-9 ]+)?|onemain(?:\s+financial)?|springleaf\s+financial(?:\s+s)?|affirm(?:\s+inc)?|klarna|sofi\s+lending|upstart|lendingclub)$/i;
+  /^(?:toyota\s+motor(?:\s+credit(?:\s+co)?)?|toyota\s+mtr|honda\s+finance|american\s+honda\s+finance|a\s+h\s+f\s+c|ally\s+financial|ford\s+(?:motor\s+)?cred(?:it)?|frd\s+motor\s+cr|fmcc|gm\s+financial|gmac\s+(?:mortgage|mtg)|ocwen(?:\/gmac\s+mortgage)?|countrywide(?:\s+home\s+loans)?|general\s+motors\s+mtg(?:\s+cor)?|nissan\s+motor\s+acceptance|bmw\s+fin(?:ancial)?(?:\s+s(?:er)?v(?:ice)?s?)?|mercedes[\s-]+benz\s+fin(?:ancia(?:l)?)?(?:\s+s(?:er)?v(?:ice)?s?)?|tesla\s+finance|vw\s+credit|hyundai\s+capital|capital\s+one\s+auto(?:\s+finance)?|jpmcb\s+auto|jpmcb\s+home\s+lending|chase\s+auto|wfhm|wells\s+fargo\s+home\s+mortgage|wells\s+fargo\s+auto|rocket\s+mortgage|united\s+wholesale\s+mortgage|pennymac|mr\.?\s*cooper|loancare|freedom\s+mortgage|dept\s+of\s+ed(?:\/[a-z0-9 ]+)?|us\s+dept\s+of\s+ed(?:\/[a-z0-9 ]+)?|nelnet|aidvantage|mohela|navient|edfinancial|sallie\s+mae|salmae(?:\/[a-z0-9 ]+)?|onemain(?:\s+financial)?|springleaf\s+financial(?:\s+s)?|affirm(?:\s+inc)?|klarna|sofi\s+lending|upstart|lendingclub|portfolio\s+recovery(?:\s+assoc(?:iates)?)?|midland\s+credit(?:\s+mgmt|\s+management)?|lvnv\s+funding|cavalry\s+spv|jefferson\s+capital|ic\s+system|enhanced\s+recovery|convergent\s+outsourcing|nco\s+(?:financial(?:\s+systems)?|credit\s+s|group)|pressler\s*&\s*pressler)$/i;
 
 function extractMaskedAcctFingerprint(raw: string): string {
   const clean = raw.trim().replace(/[\s-]/g, '');
   if (!clean) return '';
+  if (/^\d{4}$/.test(clean)) {
+    return `:${clean}`;
+  }
+  if (/^\d{8,}$/.test(clean)) {
+    return `${clean.slice(0, 6)}:${clean.slice(-4)}`;
+  }
+  const hasMask = /[xX*.…]{2,}/.test(clean);
+  if (hasMask) {
+    const lead = clean.match(/^(\d{2,6})[xX*.…]{2,}/)?.[1] ?? '';
+    const tail = clean.match(/[xX*.…]{2,}(\d{2,7})$/)?.[1] ?? '';
+    if (!lead && !tail) return '';
+    return `${lead}:${tail}`;
+  }
   // Extract visible leading BIN digits (e.g. 414720******) and/or trailing last-4 digits (e.g. ******8888)
   const lead = clean.match(/^(\d{4,6})/)?.[1] ?? '';
   const tail = clean.match(/(\d{4})$/)?.[1] ?? '';
@@ -484,8 +500,8 @@ function areAccountFingerprintsConflicting(fpA: string, fpB: string): boolean {
   if (!fpA || !fpB) return false;
   const [leadA, tailA] = fpA.split(':');
   const [leadB, tailB] = fpB.split(':');
-  if (tailA && tailB && tailA !== tailB) return true;
-  if (!tailA && !tailB && leadA && leadB && leadA !== leadB) return true;
+  if (tailA && tailB && !tailA.endsWith(tailB) && !tailB.endsWith(tailA)) return true;
+  if (!tailA && !tailB && leadA && leadB && !leadA.startsWith(leadB) && !leadB.startsWith(leadA)) return true;
   return false;
 }
 
@@ -493,12 +509,26 @@ function areAccountFingerprintsDefinitelySame(fpA: string, fpB: string): boolean
   if (!fpA || !fpB) return false;
   const [leadA, tailA] = fpA.split(':');
   const [leadB, tailB] = fpB.split(':');
-  if (tailA && tailB && tailA === tailB) return true;
+  if (tailA && tailB && tailA.length >= 4 && tailB.length >= 4 && tailA === tailB) return true;
+  if (
+    leadA &&
+    leadB &&
+    leadA === leadB &&
+    tailA &&
+    tailB &&
+    (tailA.endsWith(tailB) || tailB.endsWith(tailA))
+  ) {
+    return true;
+  }
   if (!tailA && !tailB && leadA && leadB && leadA === leadB && leadA.length >= 6) return true;
   return false;
 }
 
-function normalizeHeaderTitle(line: string): { cleanTitle: string; inlineMaskedAcct: string } {
+function normalizeHeaderTitle(line: string): {
+  cleanTitle: string;
+  inlineMaskedAcct: string;
+  hasInlineAcct: boolean;
+} {
   let s = line
     // Strip numbered Equifax sub-headings like "2.1 JPMCB CARD" or explicit labels with/without colon like "Account name CITICARDS CBNA" / "Name: Capital One"
     .replace(/^\d+\.\d+\s+/, '')
@@ -507,8 +537,10 @@ function normalizeHeaderTitle(line: string): { cleanTitle: string; inlineMaskedA
     .trim();
 
   let inlineMaskedAcct = '';
-  const acctTail = s.match(/\s+(?:#|acct\.?\s*#?|account\s*#?|-\s*)([0-9xX*.…]{4,}[0-9xX*.-]*)$/);
+  let hasInlineAcct = false;
+  const acctTail = s.match(/\s+(?:#|acct\.?\s*(?:no\.?|#)?|account\s*(?:no\.?|#)?|-\s*)([0-9xX*.…]{3,}[0-9xX*.-]*)$/i);
   if (acctTail) {
+    hasInlineAcct = true;
     inlineMaskedAcct = extractMaskedAcctFingerprint(acctTail[1]);
     s = s.slice(0, acctTail.index).trim();
   }
@@ -516,11 +548,15 @@ function normalizeHeaderTitle(line: string): { cleanTitle: string; inlineMaskedA
   // Strip trailing masked digits e.g. "JPMCB CARD 414720******"
   const spaceAcct = s.match(/\s+([0-9]{2,}[xX*.]{2,}[0-9xX*]*|[xX*]{2,}[0-9]{2,})$/);
   if (spaceAcct) {
+    hasInlineAcct = true;
     inlineMaskedAcct = inlineMaskedAcct || extractMaskedAcctFingerprint(spaceAcct[1]);
     s = s.slice(0, spaceAcct.index).trim();
   }
 
-  return { cleanTitle: s, inlineMaskedAcct };
+  // Strip trailing TransUnion subscriber industry/member code in parentheses e.g. "ABC RETAILER (D 1234567)" or "ABC BANK (6781002)"
+  s = s.replace(/\s*\([A-Z]{0,3}\s*\d{4,10}\)\s*$/i, '').trim();
+
+  return { cleanTitle: s, inlineMaskedAcct, hasInlineAcct };
 }
 
 function matchGenericFurnisher(title: string): FurnisherMatch | null {
@@ -534,7 +570,7 @@ function matchGenericFurnisher(title: string): FurnisherMatch | null {
         defaultCatalogId: rule.defaultCatalogId,
         exactProductName: rule.exactProductName,
         cleanLabel:
-          !rule.exactProductName && /^syncb\s*\/|^comenity/i.test(clean)
+          !rule.exactProductName && /^(?:syncb|gemb)\s*\/|^comenity/i.test(clean)
             ? clean.toUpperCase()
             : rule.label,
       };
@@ -547,22 +583,22 @@ function matchGenericFurnisher(title: string): FurnisherMatch | null {
 // because Experian AnnualCreditReport PDFs start with "Personal information" and transition via "Account info" —
 // personal address lines lack Date Opened + Revolving Account Type so they never produce false cards.
 const EXCLUDED_SECTION_RE =
-  /^(?:\d+[.)]\s*)?(?:hard\s+inquiries|regular\s+inquiries|inquiries\s+shared\s+with\s+others|inquiries\s+that\s+may\s+impact(?:\s+your\s+credit\s+rating)?|requests\s+for\s+your\s+credit\s+history|requests\s+viewed\s+by\s+others|soft\s+inquiries|account\s+review\s+inquiries|promotional\s+inquiries|inquiries\s+shared\s+only\s+with\s+you|requests\s+viewed\s+only\s+by\s+you|credit\s+inquiries(?:\s+to\s+the\s+file)?|inquiries|collections?|collection\s+accounts?|public\s+records?(?:\s+and\s+other\s+information)?)(?:\s+\d+|\s*\(\d+\))?$/i;
+  /^(?:\d+[.)]\s*)?(?:hard\s+inquiries|regular\s+inquiries|inquiries\s+shared\s+with\s+others|inquiries\s+that\s+may\s+impact(?:\s+your\s+credit\s+rating)?|requests\s+for\s+your\s+credit\s+history|requests\s+viewed\s+by\s+others|soft\s+inquiries|account\s+review\s+inquiries|promotional\s+inquiries|inquiries\s+shared\s+only\s+with\s+you|requests\s+viewed\s+only\s+by\s+you|credit\s+inquiries(?:\s+to\s+the\s+file)?|inquiries|collections?|collection\s+accounts?|public\s+records?(?:\s+and\s+other\s+information)?|creditors|creditor\s+(?:contacts?|directory|information)|source\s+of\s+information)(?:\s+\d+|\s*\([^)]+\))?$/i;
 
 const ACCOUNT_SECTION_RE =
-  /^(?:\d+(?:\.\d+)?[.)]?\s*)?(?:revolving\s+accounts?|credit\s+cards?|credit\s+items?|credit\s+information|accounts?(?:\s+in\s+good\s+standing)?|potentially\s+negative\s+items?|satisfactory\s+accounts?|adverse\s+accounts?|your\s+accounts?|credit\s+accounts?|account\s+history|account\s+info(?:rmation)?|open\s+accounts?|closed\s+accounts?|other\s+accounts?|trades?|tradelines?|(?:non-mortgage\s+)?liabilities\s+with(?:out)?\s+balances)(?:\s+\d+(?:\s*records?\(s\)|\s*items?)?|\s*\(\d+\))?$/i;
+  /^(?:\d+(?:\.\d+)?[.)]?\s*)?(?:revolving\s+accounts?|credit\s+cards?|credit\s+items?|credit\s+information|accounts?(?:\s+in\s+good\s+standing)?|potentially\s+negative\s+items?|satisfactory\s+accounts?|adverse\s+accounts?|derogatory\s+accounts?|your\s+accounts?|credit\s+accounts?|account\s+history(?:\s+information)?|account\s+info(?:rmation)?|open\s+accounts?|closed\s+accounts?|other\s+accounts?|trades?(?:\s*[-–]\s*revolving\s+accounts?)?|tradelines?|(?:non-mortgage\s+)?liabilities\s+with(?:out)?\s+balances)(?:\s+\d+(?:\s*records?\(s\)|\s*items?)?|\s*\(\d+\))?$/i;
 
 const NON_CARD_SECTION_RE =
-  /^(?:\d+(?:\.\d+)?[.)]?\s*)?(?:installment\s+accounts?|mortgage\s+accounts?|mortgages?|auto\s+loans?|student\s+loans?|real\s+estate\s+accounts?)(?:\s+\d+|\s*\(\d+\))?$/i;
+  /^(?:\d+(?:\.\d+)?[.)]?\s*)?(?:installment\s+accounts?|trades?\s*[-–]\s*installment\s+accounts?|mortgage\s+accounts?|mortgages?|auto\s+loans?|student\s+loans?|real\s+estate\s+accounts?)(?:\s+\d+|\s*\(\d+\))?$/i;
 
 const SUMMARY_SECTION_RE =
-  /^(?:\d+[.)]\s*)?(?:summary|credit\s+summary|profile\s+summary|tradeline\s+summary|summary\s+of\s+accounts(?:\s+with\s+balances)?|account\s+summary)$/i;
+  /^(?:(?:\d+[.)]|[A-Z])\s*)?(?:summary|credit\s+summary|profile\s+summary|trade(?:line)?\s+summary|summary\s+of\s+accounts(?:\s+with\s+balances)?|account\s+summary|summary\s+information|file\s+summary|bureau\s+summary|derogatory\s+summary)$/i;
 
 const FIELD_LINE_PREFIX_RE =
-  /^(?:account(?:\s+(?:number|#|type|status|ownership|owner|terms|details|dates|history))?\s*:|account\s+(?:number|#|type|status|ownership|owner|terms)|date\s+(?:opened|closed|reported|updated|verified|filed|resolved|assigned|of\s+status|of\s+last\s+(?:payment|activity)|of\s+(?:inquiry|request)|major\s+delinquency)|open(?:ed)?\s+date|opened|closed|open\s*\/\s*closed|status(?:\s+updated|\s+details)?|current\s+status|payment\s+status|pay\s+status|type\s+of\s+account|loan\s+type(?:\s*\/\s*terms)?|loan\s+terms|type\s*:|portfolio\s+type|industry|kind\s+of\s+business|responsibility|association\s+to\s+account|owner|whose\s+account|ecoa|terms?(?:\s+duration|\s+frequency)?|credit\s+limit|original\s+(?:amount|balance|creditor)|company\s+sold|credit\s+usage|high(?:est)?\s+(?:balance|credit)|current\s+balance|recent\s+balance|current\s*:|balance(?:\s+updated|\s+details|\s+amount)?|past\s+due(?:\s+amount)?|scheduled\s+payment|payment\s+(?:amount|received|details|history)|recent\s+payment|monthly(?:\s+payment)?|months\s+reviewed|last\s+(?:payment|reported|activity)|reported\s+since|first\s+reported|verified|on\s+record\s+until|comments?|remarks?|notes?|your\s+statement|prior\s+paying\s+history|additional\s+information|condition|address|phone(?:\s+number)?)\b/i;
+  /^(?:account(?:\s+(?:number|#|type|status|ownership|owner|terms|details|dates|history|rating))?\s*:|account\s+(?:number|#|type|status|ownership|owner|terms|rating)|acct\.?\s*(?:no\.?|#)|date\s+(?:opened|closed|reported|updated|verified|filed|resolved|assigned|paid(?:\s+out)?|of\s+status|of\s+last\s+(?:payment|activity)|of\s+(?:inquiry|request)|major\s+delinquency)|effective\s+date|placed\s+for\s+collection|amount\s+placed|open(?:ed)?\s+date|opened|closed|open\s*\/\s*closed|status(?:\s+updated|\s+details)?|current\s+status|payment\s+status|pay\s+status|current\s+mop|type\s+of\s+account|loan\s+type(?:\s*\/\s*terms)?|loan\s+terms|type\s*:|portfolio\s+type|industry|kind\s+of\s+business|creditor\s+classif(?:ication)?|responsibility|association\s+to\s+account|owner|whose\s+account|ecoa(?:\s+designator|\s*\/\s*whose|\s+key)?|terms?(?:\s+duration|\s+frequency)?|monthly\s+terms|payment\s+frequency|credit\s+limit|orig(?:inal)?\s+(?:amount|balance|creditor|charge\s*-?\s*off)|company\s+sold|credit\s+usage|high(?:est)?\s+(?:balance|credit)|current\s+balance|recent\s+balance|current\s*:|balance(?:\s+updated|\s+details|\s+amount)?|past\s+due(?:\s+amount)?|max(?:imum)?\s+delinquency|last\s+max(?:imum)?\s+delinquency|scheduled\s+payment|payment\s+(?:amount|received|details|history)|recent\s+payment|monthly(?:\s+payment)?|months\s+reviewed|last\s+(?:payment|reported|activity)|reported\s+since|first\s+reported|verified|on\s+record\s+until|estimated\s+month\s+and\s+year|history\s*:|source\s+[0-9xX*.-]{4,}|comments?|remarks?|notes?|your\s+statement|prior\s+paying\s+history|additional\s+information|condition|address|phone(?:\s+number)?)\b/i;
 
 const PURE_STATUS_OR_NOISE_RE =
-  /^(?:open|closed|current|paid|never\s+late|open\/never\s+late\.?|closed\/never\s+late\.?|pays?\s+(?:account\s+)?as\s+agreed|paid\s+or\s+paying\s+as\s+agreed|paid\s+as\s+agreed(?:\s+and\s+up\s+to\s+date)?|paid,?\s*closed|account\s+closed.*|individual(?:\s+account)?|authorized\s+user|joint(?:\s+account)?|revolving(?:\s+account)?|revolving,\s*credit\s+card|credit\s+card|charge\s+account|flexible\s+spending\s+credit\s+card|installment(?:\s+account)?|mortgage(?:\s+account)?|account\s+info|account\s+details|trade\s+totals|record\s+counts|derogatory\s+items|key\s+factors|resident\s+score|credit\s+report|annual\s+credit\s+report.*|consumer\s+disclosure.*|continued(?:\s+on\s+next\s+page)?|prepared\s+for\b.*|report\s+(?:number|date)\b.*|confirmation\s+number\b.*|page\s+\d+(?:\s+of\s+\d+)?|experian|equifax|transunion|tu,\s*ex,\s*eq|annualcreditreport\.com)$/i;
+  /^(?:open|closed|current|paid|paid\s*:\s*dla|as\s+agreed|cur\s+was\s+\d+|pd\s+was\s+\d+|never\s+late|open\/never\s+late\.?|closed\/never\s+late\.?|pays?\s+(?:account\s+)?as\s+agreed|paid\s+or\s+paying\s+as\s+agreed|paid\s+as\s+agreed(?:\s+and\s+up\s+to\s+date)?|paid,?\s*closed|account\s+closed.*|individual(?:\s+account)?|authorized\s+user|joint(?:\s+account)?|revolving(?:\s+account)?|rev|mtg|auto|inst|installment(?:\s+account)?|mortgage(?:\s+account)?|second\s+mortgage|revolving,\s*credit\s+card|credit\s+card|charge\s+account|flexible\s+spending\s+credit\s+card|account\s+info|account\s+details|acct\s+type\s+reported\s+hi\s+credit|mo\s+rev\s+last\s+late|dla|payment|request\s+new|tradeline|trade\s+totals|record\s+counts|derogatory\s+items|key\s+factors|resident\s+score|credit\s+report|merged\s+infile\s+credit\s+report|annual\s+credit\s+report.*|consumer\s+disclosure.*|continued(?:\s+on\s+next\s+page)?|prepared\s+for\b.*|report\s+(?:number|#|date)\b.*|reference\s*#\b.*|confirmation\s+number\b.*|page\s+\d+(?:\s*(?:of|\/)\s*\d+)?|experian|equifax|transunion|tu,\s*ex,\s*eq|(?:xp|tu|ef)(?:\/(?:xp|tu|ef)){0,2}|[bjacspmxitu]\s*\/\s*[bcj]|annualcreditreport\.com)$/i;
 
 function isStandaloneCreditorCandidate(line: string): boolean {
   if (line.length < 3 || line.length > 76) return false;
@@ -584,9 +620,10 @@ function isStandaloneCreditorCandidate(line: string): boolean {
   const { cleanTitle } = normalizeHeaderTitle(line);
   if (!cleanTitle) return false;
 
-  // Reject postal city/state/zip lines (e.g. "WILMINGTON, DE 19850", "PO BOX 15298", "SALT LAKE CITY, UT 84130")
-  if (/^(?:p\.?\s*o\.?\s*box\b|\d+\s+[a-z0-9 .]+\b)/i.test(cleanTitle)) return false;
-  if (/,\s*[A-Z]{2}\s+\d{5}(?:-\d{4})?$/.test(cleanTitle)) return false;
+  // Reject postal street/city/state/zip lines & phone numbers (e.g. "WILMINGTON, DE 19850", "CITY, STATE, 30303", "(555) 222-2222")
+  if (/^(?:p\.?\s*o\.?\s*box\b|pob\s+\d|\d+\s+[a-z0-9 .]+\b)/i.test(cleanTitle)) return false;
+  if (/,\s*[A-Z .]{2,20},?\s*\d{5}(?:-\d{4})?$/i.test(cleanTitle)) return false;
+  if (/^\(?\d{3}\)?[\s.-]?\d{3}[\s.-]?\d{4}\b/.test(cleanTitle)) return false;
 
   if (matchGenericFurnisher(cleanTitle)) return true;
   if (KNOWN_NON_CARD_LENDER_HEADER_RE.test(cleanTitle)) return true;
@@ -597,10 +634,10 @@ function isStandaloneCreditorCandidate(line: string): boolean {
     if (cat && cleanTitle.split(/\s+/).length <= 7) return true;
   }
 
-  // All-caps creditor / credit union line e.g. "NAVY FCU", "FIRST TECH FED CU", "PENFED"
-  if (/^[A-Z][A-Z0-9 /'&.,-]{2,48}$/.test(cleanTitle) && /[A-Z]{3}/.test(cleanTitle)) {
+  // All-caps creditor / credit union / store card line e.g. "NAVY FCU", "THUMBS UP! RETAIL CREDIT CARD", "U.S. BANK CASH+"
+  if (/^[A-Z][A-Z0-9 /'&.,!+*()-]{2,52}$/.test(cleanTitle) && /[A-Z]{3}/.test(cleanTitle)) {
     // Exclude month grids like "JAN FEB MAR APR MAY JUN" or "OK OK OK OK" or "CCCCCCC1CCCC"
-    if (/^(?:(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|OK|ND|NR|NA|\d{2,4})\s*)+$/.test(cleanTitle)) {
+    if (/^(?:(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|OK|ND|NR|NA|CUR|CO|\d{2,4})\s*)+$/.test(cleanTitle)) {
       return false;
     }
     if (/^[C0-9-]{6,}$/.test(cleanTitle)) return false;
@@ -615,7 +652,21 @@ interface RawTradelineBlock {
   inlineMaskedAcct: string;
   lines: string[];
   bureau: 'EX' | 'EQ' | 'TU' | '';
+  repos: ('EX' | 'EQ' | 'TU')[];
+  isTriMerge?: boolean;
   sectionHint: 'account' | 'non_card' | 'closed_section';
+}
+
+function parseRepoTokens(line: string): ('EX' | 'EQ' | 'TU')[] {
+  const m = line.trim().match(/^(?:XP|EX|TU|EF|EQ)(?:\/(?:XP|EX|TU|EF|EQ)){0,2}$/i);
+  if (!m) return [];
+  const out: ('EX' | 'EQ' | 'TU')[] = [];
+  for (const part of m[0].toUpperCase().split('/')) {
+    const norm: 'EX' | 'EQ' | 'TU' =
+      part === 'XP' || part === 'EX' ? 'EX' : part === 'EF' || part === 'EQ' ? 'EQ' : 'TU';
+    if (!out.includes(norm)) out.push(norm);
+  }
+  return out;
 }
 
 export function parseCreditReportText(rawText: string): CreditReportParseResult {
@@ -623,6 +674,8 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
   const blocks: RawTradelineBlock[] = [];
 
   let inExcludedSection = false;
+  let inInquirySection = false;
+  let inSummarySection = false;
   let sectionHint: 'account' | 'non_card' | 'closed_section' = 'account';
   let currentBureau: 'EX' | 'EQ' | 'TU' | '' = '';
   let current: RawTradelineBlock | null = null;
@@ -633,6 +686,30 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
 
   const flushCurrent = () => {
     if (current && (current.header || current.lines.length > 0)) {
+      if (current.isTriMerge && !current.header) {
+        const nameParts: string[] = [];
+        for (const l of current.lines) {
+          if (/^source\s+/i.test(l) || /^(?:mo\s+rev\b|term\s*:|opened\s*:)/i.test(l)) break;
+          if (
+            FIELD_LINE_PREFIX_RE.test(l) ||
+            PURE_STATUS_OR_NOISE_RE.test(l) ||
+            /^\d/.test(l) ||
+            /^[-$]+/.test(l) ||
+            l.includes('$')
+          ) {
+            continue;
+          }
+          nameParts.push(l.trim());
+        }
+        if (nameParts.length > 0) {
+          // Strip trailing Tri-Merge sub-code like "CORE" on "GEMB/CARE CREDIT CORE" only when first part already matches a furnisher
+          const joined = nameParts.join(' ').replace(/\s+/g, ' ').trim();
+          current.header =
+            nameParts.length >= 2 && !matchGenericFurnisher(joined) && matchGenericFurnisher(nameParts[0])
+              ? nameParts[0]
+              : joined;
+        }
+      }
       blocks.push(current);
     }
     current = null;
@@ -659,20 +736,32 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
     }
 
     // Major section switches
+    if (SUMMARY_SECTION_RE.test(line)) {
+      flushCurrent();
+      inSummarySection = true;
+      inInquirySection = false;
+      continue;
+    }
     if (EXCLUDED_SECTION_RE.test(line)) {
       flushCurrent();
       inExcludedSection = true;
+      inSummarySection = false;
+      inInquirySection = /\b(?:inquiries|requests\s+(?:for|viewed))\b/i.test(line);
       continue;
     }
     if (NON_CARD_SECTION_RE.test(line)) {
       flushCurrent();
       inExcludedSection = false;
+      inInquirySection = false;
+      inSummarySection = false;
       sectionHint = 'non_card';
       continue;
     }
     if (ACCOUNT_SECTION_RE.test(line)) {
       flushCurrent();
       inExcludedSection = false;
+      inInquirySection = false;
+      inSummarySection = false;
       sectionHint = /^(?:\d+[.)]\s*)?closed\s+accounts?/i.test(line) ? 'closed_section' : 'account';
       continue;
     }
@@ -681,6 +770,26 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
     if (/^account\s+info$/i.test(line)) {
       flushCurrent();
       inExcludedSection = false;
+      inInquirySection = false;
+      inSummarySection = false;
+      continue;
+    }
+
+    // Tri-Merge numbered tradeline boundary: "001" followed immediately by "ECOA / WHOSE"
+    if (/^\d{3}$/.test(line) && i + 1 < lines.length && /^ecoa\s*\/\s*whose\b/i.test(lines[i + 1])) {
+      flushCurrent();
+      inExcludedSection = false;
+      inInquirySection = false;
+      inSummarySection = false;
+      current = {
+        header: '',
+        inlineMaskedAcct: '',
+        lines: [],
+        bureau: currentBureau,
+        repos: currentBureau ? [currentBureau] : [],
+        isTriMerge: true,
+        sectionHint,
+      };
       continue;
     }
 
@@ -688,6 +797,12 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       const inqMatches = line.match(/\b(?:date\s+of\s+(?:inquiry|request)|inquiry\s+date|inquired\s+on)\b/gi);
       if (inqMatches) {
         skippedInquiryCount += inqMatches.length;
+      } else if (
+        inInquirySection &&
+        /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(line) &&
+        parseFlexibleDate(line)
+      ) {
+        skippedInquiryCount++;
       }
       continue;
     }
@@ -698,6 +813,11 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       /^name\s*:\s*\S/i.test(line) ||
       /^(?:account\s+name|creditor(?:\s+name)?|subscriber)\s*:?\s*$/i.test(line);
 
+    if (inSummarySection && !isExplicitAccountNameHeader && !/^\d+\.\d+\s+[A-Za-z]/.test(line)) {
+      continue;
+    }
+    inSummarySection = false;
+
     if (isExplicitAccountNameHeader) {
       let rawHeaderSource = line;
       if (/^(?:account\s+name|creditor(?:\s+name)?|subscriber)\s*:?\s*$/i.test(line) && i + 1 < lines.length) {
@@ -707,11 +827,12 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
           i++;
         }
       }
-      const { cleanTitle, inlineMaskedAcct } = normalizeHeaderTitle(rawHeaderSource);
+      const { cleanTitle, inlineMaskedAcct, hasInlineAcct } = normalizeHeaderTitle(rawHeaderSource);
       if (cleanTitle) {
-        if (current && !currentHasOpenedDate && !currentHasAcctNum && current.lines.length === 0) {
+        if (current && !current.isTriMerge && !currentHasOpenedDate && !currentHasAcctNum && current.lines.length === 0) {
           current.header = cleanTitle;
           current.inlineMaskedAcct = current.inlineMaskedAcct || inlineMaskedAcct;
+          if (hasInlineAcct) currentHasAcctNum = true;
         } else {
           flushCurrent();
           current = {
@@ -719,17 +840,34 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
             inlineMaskedAcct,
             lines: [],
             bureau: currentBureau,
+            repos: currentBureau ? [currentBureau] : [],
             sectionHint,
           };
+          if (hasInlineAcct) currentHasAcctNum = true;
         }
         continue;
       }
     }
 
+    // Inside a Tri-Merge tradeline block ("001" + "ECOA / WHOSE"), keep tradeline lines until the next "002", section header, or page footer legend
+    if (current?.isTriMerge) {
+      if (/^(?:ecoa\s+key\b|page\s+\d+\s*(?:of|\/)\s*\d+\b|\*{3}\s*end\s+of\s+report)/i.test(line)) {
+        flushCurrent();
+        continue;
+      }
+      current.lines.push(line);
+      const repoList = parseRepoTokens(line);
+      if (repoList.length > 0) {
+        current.repos = repoList;
+      }
+      continue;
+    }
+
     // Standalone Creditor / Product header
     if (isStandaloneCreditorCandidate(line)) {
-      const { cleanTitle, inlineMaskedAcct } = normalizeHeaderTitle(line);
+      const { cleanTitle, inlineMaskedAcct, hasInlineAcct } = normalizeHeaderTitle(line);
       const isStrongHeader =
+        hasInlineAcct ||
         /^\d+\.\d+\s+/.test(line) ||
         Boolean(matchGenericFurnisher(cleanTitle)) ||
         KNOWN_NON_CARD_LENDER_HEADER_RE.test(cleanTitle) ||
@@ -741,12 +879,15 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
           inlineMaskedAcct,
           lines: [],
           bureau: currentBureau,
+          repos: currentBureau ? [currentBureau] : [],
           sectionHint,
         };
+        if (hasInlineAcct) currentHasAcctNum = true;
         continue;
       }
 
       const currentIsKnownStrong =
+        currentHasAcctNum ||
         Boolean(matchGenericFurnisher(current.header)) ||
         KNOWN_NON_CARD_LENDER_HEADER_RE.test(current.header) ||
         Boolean(findCatalogCardByText(current.header));
@@ -765,15 +906,21 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
           inlineMaskedAcct,
           lines: [],
           bureau: currentBureau,
+          repos: currentBureau ? [currentBureau] : [],
           sectionHint,
         };
+        if (hasInlineAcct) currentHasAcctNum = true;
         continue;
       }
     }
 
     // Invariant guard: if a second Account Number or Date Opened appears inside the same block, split!
-    const isAcctNumLine = /^account(?:\s*(?:number|#)\b|\s*:\s*[0-9xX*]{4,})/i.test(line);
-    const isOpenedLine = /^(?:date\s+opened|open(?:ed)?\s+date|opened|account\s+opened)\b/i.test(line);
+    const isAcctNumLine =
+      /^(?:account(?:\s*(?:number|#)\b|\s*:\s*[0-9xX*]{4,})|acct\.?\s*(?:no\.?|#)\b)/i.test(line) ||
+      /\b(?:account\s+number|acct\.?\s*no\.?)\s*:\s*[0-9xX*]{4,}/i.test(line);
+    const isOpenedLine =
+      /^(?:date\s+opened|open(?:ed)?\s+date|opened|account\s+opened)\b/i.test(line) ||
+      /\bdate\s+opened\s*:\s*\d/i.test(line);
 
     if (
       current &&
@@ -798,6 +945,7 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
         inlineMaskedAcct: '',
         lines: [line],
         bureau: currentBureau,
+        repos: currentBureau ? [currentBureau] : [],
         sectionHint,
       };
       if (isAcctNumLine) currentHasAcctNum = true;
@@ -838,6 +986,7 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
   interface ParsedEntry {
     card: UserCard;
     bureau: 'EX' | 'EQ' | 'TU' | '';
+    repos: ('EX' | 'EQ' | 'TU')[];
     maskedAcct: string;
   }
   const parsedEntries: ParsedEntry[] = [];
@@ -871,12 +1020,25 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       const safeNextValue = !FIELD_LINE_PREFIX_RE.test(nextLine) ? nextLine : '';
 
       // Masked account number (ephemeral RAM-only fingerprint for 3-bureau dedupe, NEVER stored!)
-      if (!maskedAcct && /^account(?:\s*(?:number|#)|\s*:)/i.test(l)) {
-        const val = l.replace(/^account(?:\s*(?:number|#))?\s*:?\s*/i, '').trim() || safeNextValue;
+      if (!maskedAcct && /^(?:account(?:\s*(?:number|#)|\s*:)|acct\.?\s*(?:no\.?|#)|source\s+[0-9xX*.-]{4,})/i.test(l)) {
+        const val =
+          l.replace(/^(?:account(?:\s*(?:number|#))?|acct\.?\s*(?:no\.?|#)|source)\s*:?\s*/i, '').trim() ||
+          safeNextValue;
         const fp = extractMaskedAcctFingerprint(val);
         if (fp) {
           maskedAcct = fp;
         }
+      }
+
+      // Tri-Merge standalone ACCT TYPE tokens ("REV", "MTG", "AUTO", "OPEN", "INST", "EDU") & ECOA "A / B" (Authorized User)
+      if (blk.isTriMerge) {
+        if (/^rev$/i.test(l)) fieldTypeTokens.push('Revolving');
+        else if (/^open$/i.test(l)) fieldTypeTokens.push('Open Account');
+        else if (/^mtg$/i.test(l)) fieldTypeTokens.push('Mortgage');
+        else if (/^auto$/i.test(l)) fieldTypeTokens.push('Automobile');
+        else if (/^(?:inst|install|edu|educ)$/i.test(l)) fieldTypeTokens.push('Installment');
+        if (/^a\s*\/\s*[bcj]$/i.test(l)) isAu = true;
+        if (/^paid\s*:\s*dla$/i.test(l)) isClosed = true;
       }
 
       // Date Opened (field-bound; never steals a date from another field header!)
@@ -949,7 +1111,7 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
           .trim();
         const statusText = `${afterStatus} ${safeNextValue.replace(/[><]/g, ' ')}`;
         if (
-          /\b(?:closed|paid,?\s*closed|paid\s+and\s+closed|closed\s*\/\s*never\s+late|closed\s+by\s+(?:consumer|credit\s+grantor)|account\s+closed|account\s+transferred|canceled|cancelled|inactive)\b/i.test(
+          /\b(?:closed|paid,?\s*closed|paid\s+and\s+closed|paid\s+or\s+closed\s+account|closed\s*\/\s*never\s+late|closed\s+by\s+(?:consumer|credit\s+grantor)|account\s+closed|account\s+transferred|charge[- ]?off|charged\s+off|canceled|cancelled|inactive)\b/i.test(
             statusText
           )
         ) {
@@ -959,13 +1121,17 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       if (/\b(?:credit\s+card|charge\s+account|revolving)\s*[·•|-]\s*closed\b/i.test(l)) {
         isClosed = true;
       }
-      if (/^account\s+closed\s+(?:at\s+consumer'?s\s+request|by\s+consumer|by\s+credit\s+grantor|normally)/i.test(l)) {
+      if (
+        /^account\s+closed\s+(?:at\s+(?:consumer'?s|credit\s+grantor'?s)\s+request|by\s+(?:consumer|credit\s+grantor)|normally)/i.test(
+          l
+        )
+      ) {
         isClosed = true;
       }
 
       // Field-bound Account Type / Loan Type / Loan Terms / Industry (immune to right-margin glossary prose!)
       if (
-        /^(?:account\s+type|type\s+of\s+account|loan\s+type(?:\s*\/\s*terms)?|loan\s+terms|portfolio\s+type|industry|type)\b/i.test(
+        /^(?:account\s+type|type\s+of\s+account|loan\s+type(?:\s*\/\s*terms)?|loan\s+terms|portfolio\s+type|industry|type)\s*(?::|$)/i.test(
           l
         )
       ) {
@@ -987,20 +1153,21 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
         }
       }
 
-      // Authorized User detection (including Equifax "Association to Account: Authorized User")
+      // Authorized User detection (including Equifax "Association to Account: Authorized User" & ECOA Designator: A)
       if (
-        /\b(?:authorized\s+user|authorized\s+account|auth(?:orized)?\s+buyer|ecoa\s*:?\s*authorized)\b/i.test(
+        !/^ecoa\s+key\b/i.test(l) &&
+        /\b(?:authorized\s+user|authorized\s+account|auth(?:orized)?\s+buyer|ecoa(?:\s+designator)?\s*:?\s*(?:authorized|a\b))\b/i.test(
           l
         )
       ) {
         isAu = true;
       }
       if (
-        /^(?:responsibility|account\s+ownership|account\s+owner|association\s+to\s+account|owner|whose\s+account)\s*:?\s*$/i.test(
+        /^(?:responsibility|account\s+ownership|account\s+owner|association\s+to\s+account|owner|whose\s+account|ecoa(?:\s+designator)?)\s*:?\s*$/i.test(
           l
         )
       ) {
-        if (/\bauthorized\b/i.test(safeNextValue)) isAu = true;
+        if (/\bauthorized\b|^a$/i.test(safeNextValue.trim())) isAu = true;
       }
     }
 
@@ -1016,7 +1183,7 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
     const knownNonCardHeader = KNOWN_NON_CARD_LENDER_HEADER_RE.test(blk.header);
 
     const NON_CARD_TYPE_RE =
-      /\b(?:auto\s+loan|automobile|automotive|auto\s+finance|mortgage|real\s+estate|home\s+equity|heloc|student\s+loan|educational\s+loan|education(?:al)?|installment(?:\s+account|\s+loan)?|personal\s+loan|unsecured\s+loan|secured\s+loan|checking|savings|deposit\s+account|lease|collection(?:\s+account|\s+services)?|child\s+support|utility|utilities|telecommunications)\b/i;
+      /\b(?:auto\s+loan|automobile|automotive|auto\s+finance|mortgage|real\s+estate|home\s+equity|heloc|student\s+loan|educational\s+loan|education(?:al)?|installment(?:\s+account|\s+loan)?|personal\s+loan|unsecured\s+loan|secured\s+loan|checking|savings|deposit\s+account|lease|collection(?:\s+account|\s+services|\s+agency)?|col\s+agcy|child\s+support|utility|utilities|telecommunications)\b/i;
 
     const CARD_TYPE_RE =
       /\b(?:credit\s+card|revolving(?:\s+account)?|charge\s+account|flexible\s+spending(?:\s+credit\s+card)?|credit\s+line\s+secured|business\s+credit\s+card)\b/i;
@@ -1024,9 +1191,11 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
     const fieldBoundTypeText = fieldTypeTokens.join(' | ');
     const fieldExplicitNonCard = fieldBoundTypeText.length > 0 && NON_CARD_TYPE_RE.test(fieldBoundTypeText);
     const fieldExplicitCard = fieldBoundTypeText.length > 0 && CARD_TYPE_RE.test(fieldBoundTypeText);
+    const isThirdPartyDebtBuyer =
+      /\bfactoring\s+company\b/i.test(fieldBoundTypeText) && /\borig(?:inal)?\s+creditor\s*:/i.test(fullText);
 
     // If the tradeline's own Type / Loan Type / Industry field explicitly states Installment / Auto / Mortgage / Student / Utility / Collection, reject immediately!
-    if (knownNonCardHeader || (fieldExplicitNonCard && !fieldExplicitCard)) {
+    if (knownNonCardHeader || isThirdPartyDebtBuyer || (fieldExplicitNonCard && !fieldExplicitCard)) {
       skippedNonCardCount++;
       continue;
     }
@@ -1066,9 +1235,8 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
     //   "Account type: Credit card", "Credit limit: -", and "Terms: 1 Month"
     // whereas Amex Credit cards (Hilton/Marriott/Delta/BCE) report a dollar "Credit limit: $..." and "Terms: -".
     const isAmexIssuer = furnisher?.issuer === 'Amex' || specificCatalog?.issuer === 'Amex';
-    const hasOneMonthChargeTerms = /\bterms?\s*:?\s*(?:1\s+months?|paid\s+in\s+full|pay\s+in\s+full)\b/i.test(
-      fullText
-    );
+    const hasOneMonthChargeTerms =
+      /\bterms?\s*:?\s*(?:0*1(?:\s+months?)?|paid\s+in\s+full|pay\s+in\s+full)\s*$/im.test(fullText);
     const hasNoPresetCreditLimit =
       /\bcredit\s+limit\s*:?\s*(?:-|—|n\/?a)\s*$/im.test(fullText) &&
       !/\bcredit\s+limit\s*:?\s*\$\s*[1-9]/i.test(fullText);
@@ -1077,6 +1245,7 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       (isAmexIssuer &&
         (hasOneMonthChargeTerms ||
           hasNoPresetCreditLimit ||
+          (blk.isTriMerge && fieldTypeTokens.includes('Open Account')) ||
           (/\b(?:account\s+type|type\s+of\s+account|loan\s+type|type)\s*:?\s*open(?:\s+account)?\b/i.test(
             fullText
           ) &&
@@ -1088,6 +1257,7 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       const kind: CardKind = isAu ? 'au' : specificCatalog.kind;
       parsedEntries.push({
         bureau: blk.bureau,
+        repos: blk.repos,
         maskedAcct,
         card: {
           id: crypto.randomUUID(),
@@ -1112,6 +1282,7 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       const kind: CardKind = isAu ? 'au' : 'personal';
       parsedEntries.push({
         bureau: blk.bureau,
+        repos: blk.repos,
         maskedAcct,
         card: {
           id: crypto.randomUUID(),
@@ -1131,8 +1302,8 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
 
     // Generic furnisher tradeline -> create unidentified UserCard ready for 1-tap product selection
     const issuer: IssuerId = furnisher?.issuer ?? 'Other';
-    // Guard against bureau "Kind of Business" header triggering false business card detection
-    const sanitizedForBizCheck = fullText.replace(/\bkind\s+of\s+business\b/gi, '');
+    // Guard against bureau "Kind of Business" / "Business Type" header triggering false business card detection
+    const sanitizedForBizCheck = fullText.replace(/\b(?:kind\s+of\s+business|business\s+type)\b/gi, '');
     const isBiz =
       !isAu &&
       /\b(?:business\s+credit\s+card|commercial\s+card|business\s+card|business\s+account)\b/i.test(
@@ -1152,6 +1323,7 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
     unidentifiedCount++;
     parsedEntries.push({
       bureau: blk.bureau,
+      repos: blk.repos,
       maskedAcct,
       card: {
         id: crypto.randomUUID(),
@@ -1173,7 +1345,7 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
   // Deduplicate 3-bureau combined reports (EX + EQ + TU reporting the exact same tradeline)
   // while preserving same-day double-dips (MDD) within the SAME bureau!
   const dedupedCards: UserCard[] = [];
-  const metaList: { bureau: string; maskedAcct: string; card: UserCard }[] = [];
+  const metaList: { bureau: string; repos: ('EX' | 'EQ' | 'TU')[]; maskedAcct: string; card: UserCard }[] = [];
 
   for (const entry of parsedEntries) {
     const entryMonth = entry.card.openedDate.slice(0, 7);
@@ -1193,8 +1365,12 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       if (areAccountFingerprintsConflicting(prev.maskedAcct, entry.maskedAcct)) {
         return false;
       }
-      // Within the exact SAME bureau report (e.g. a single Experian PDF), two separate tradeline pages/blocks are distinct accounts (e.g. same-day double dip)
-      if (prev.bureau && entry.bureau && prev.bureau === entry.bureau) {
+
+      const bothHaveRepos = prev.repos.length > 0 && entry.repos.length > 0;
+      const reposOverlap = bothHaveRepos && prev.repos.some((b) => entry.repos.includes(b));
+
+      // Within the exact SAME bureau report (or overlapping Tri-Merge bureau set), two separate blocks are distinct accounts
+      if ((prev.bureau && entry.bureau && prev.bureau === entry.bureau) || reposOverlap) {
         return false;
       }
 
@@ -1202,8 +1378,8 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       if (areAccountFingerprintsDefinitelySame(prev.maskedAcct, entry.maskedAcct)) {
         return true;
       }
-      // Different bureau sections (e.g. Experian 414720****** vs Equifax ******8888 vs TransUnion) -> same card across bureaus
-      if (prev.bureau && entry.bureau && prev.bureau !== entry.bureau) {
+      // Disjoint bureau sections / repository sets (e.g. Experian/TU vs Equifax) -> same card across bureaus
+      if ((prev.bureau && entry.bureau && prev.bureau !== entry.bureau) || (bothHaveRepos && !reposOverlap)) {
         return true;
       }
       return false;
@@ -1211,6 +1387,12 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
 
     if (dupIdx >= 0) {
       const existing = dedupedCards[dupIdx];
+      // Union repos on merged entry so a third bureau doesn't duplicate either
+      for (const r of entry.repos) {
+        if (!metaList[dupIdx].repos.includes(r)) {
+          metaList[dupIdx].repos.push(r);
+        }
+      }
       // Prefer more specific day over '-01' month-only date
       if (existing.openedDate.endsWith('-01') && !entry.card.openedDate.endsWith('-01')) {
         existing.openedDate = entry.card.openedDate;

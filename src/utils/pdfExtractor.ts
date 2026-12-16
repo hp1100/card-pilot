@@ -12,7 +12,7 @@ interface PositionedSpan {
 }
 
 const PDF_COLUMN_HEADER_RE =
-  /^(?:account\s+name|name|creditor(?:\s+name)?|lender|subscriber|credit\s+grantor|account(?:\s+(?:number|#))?|date\s+opened|open(?:ed)?\s+date|opened|account\s+opened|date\s+closed|closed\s+date|account\s+closed|open\s*\/\s*closed|account\s+type|type\s+of\s+account|loan\s+type(?:\s*\/\s*terms)?|type|portfolio\s+type|industry|kind\s+of\s+business|responsibility|account\s+ownership|account\s+owner|association\s+to\s+account|owner|whose\s+account|ecoa|status|current\s+status|account\s+status|payment\s+status|pay\s+status|condition|date\s+of\s+status|status\s+updated|terms?|term\s+duration|terms\s+frequency|loan\s+terms|account\s+terms|credit\s+limit(?:\s*\/\s*original\s+amount)?|high\s+credit(?:\s*\/\s*credit\s+limit)?|high(?:est)?\s+balance|original\s+(?:amount|balance|creditor)|company\s+sold|credit\s+usage|current\s+balance|recent\s+balance|balance(?:\s+updated|\s+amount)?|past\s+due(?:\s+amount)?|first\s+reported|reported\s+since|date\s+reported|last\s+reported|date\s+updated|verified|date\s+verified|last\s+activity|date\s+of\s+last\s+(?:activity|payment)|date\s+of\s+(?:request|inquiry)|last\s+payment(?:\s+made|\s+date)?|payment\s+received|recent\s+payment|scheduled\s+payment(?:\s+amount)?|payment\s+amount|monthly(?:\s+payment)?|months\s+reviewed|pay(?:ment)?\s+history|prior\s+paying\s+history|remarks?|comments?|your\s+statement)$/i;
+  /^(?:account\s+name|name|creditor(?:\s+name|\s+classif(?:ication)?)?|lender|subscriber|credit\s+grantor|account(?:\s+(?:number|#))?|acct\.?\s*(?:no\.?|#)|date\s+opened|open(?:ed)?\s+date|opened|account\s+opened|date\s+closed|closed\s+date|account\s+closed|open\s*\/\s*closed|date\s+paid(?:\s+out)?|effective\s+date|placed\s+for\s+collection|amount\s+placed|account\s+type|type\s+of\s+account|loan\s+type(?:\s*\/\s*terms)?|type|portfolio\s+type|industry|kind\s+of\s+business|responsibility|account\s+ownership|account\s+owner|association\s+to\s+account|owner|whose\s+account|ecoa(?:\s+designator)?|status|current\s+status|account\s+status|payment\s+status|pay\s+status|current\s+mop|condition|date\s+of\s+status|status\s+updated|terms?|term\s+duration|terms\s+frequency|monthly\s+terms|payment\s+frequency|loan\s+terms|account\s+terms|credit\s+limit(?:\s*\/\s*original\s+amount)?|high\s+credit(?:\s*\/\s*credit\s+limit)?|high(?:est)?\s+balance|orig(?:inal)?\s+(?:amount|balance|creditor|charge\s*-?\s*off)|company\s+sold|credit\s+usage|current\s+balance|recent\s+balance|balance(?:\s+updated|\s+amount)?|past\s+due(?:\s+amount)?|max(?:imum)?\s+delinquency(?:\s+rating)?|last\s+max(?:imum)?\s+delinquency|first\s+reported|reported\s+since|date\s+reported|last\s+reported|date\s+updated|verified|date\s+verified|last\s+activity|date\s+of\s+last\s+(?:activity|payment)|date\s+of\s+(?:request|inquiry)|last\s+payment(?:\s+made|\s+date)?|payment\s+received|recent\s+payment|scheduled\s+payment(?:\s+amount)?|payment\s+amount|monthly\s+(?:payment|pay)|months\s+reviewed|pay(?:ment)?\s+history|prior\s+paying\s+history|remarks?|comments?|your\s+statement)$/i;
 
 const STATUS_LIKE_HEADER_RE =
   /^(?:open\s*\/\s*closed|status|current\s+status|account\s+status|payment\s+status|pay\s+status|condition|remarks?|comments?)$/i;
@@ -24,8 +24,8 @@ function isFieldHeaderSpan(spanText: string, prevUnpairedHeaderLabel: string | n
   const clean = trimmed.replace(/:$/, '').trim();
   if (!clean) return false;
 
-  // Colon-qualified labels that are ambiguous without a colon (e.g. "Current: $8,060" vs "Status: Current")
-  if (hasColon && /^(?:current|closed|notes?|paid|date)$/i.test(clean)) {
+  // Colon-qualified labels that are ambiguous without a colon (e.g. "Current: $8,060" vs "Status: Current", "Terms: Monthly")
+  if (hasColon && /^(?:current|closed|notes?|paid|date|monthly)$/i.test(clean)) {
     return true;
   }
 
@@ -39,6 +39,20 @@ function isFieldHeaderSpan(spanText: string, prevUnpairedHeaderLabel: string | n
   }
 
   return PDF_COLUMN_HEADER_RE.test(clean);
+}
+
+/**
+ * Detects a span that is ALREADY a self-contained "FieldHeader: Value" pair (e.g. "Date Closed: 9/20/2019",
+ * "Original Chargeoff: $534") so adjacent columns neither merge into one string nor get swallowed as the
+ * value of an empty left-column header like "Terms:".
+ */
+function startsWithKnownFieldKey(spanText: string): boolean {
+  const colonIdx = spanText.indexOf(':');
+  if (colonIdx <= 0 || colonIdx >= spanText.length - 1) return false;
+  const keyPart = spanText.slice(0, colonIdx + 1).trim();
+  const valPart = spanText.slice(colonIdx + 1).trim();
+  if (!valPart) return false;
+  return isFieldHeaderSpan(keyPart, null);
 }
 
 function shouldJoinWithoutSpace(prev: PositionedSpan, cur: PositionedSpan, gap: number): boolean {
@@ -72,8 +86,19 @@ function mergeRowSpans(spans: PositionedSpan[]): PositionedSpan[] {
     const prev = merged[merged.length - 1];
     const gap = cur.x - prev.endX;
     const maxCellGap = Math.max(15, prev.fontSize * 1.4);
+    const colonBoundaryBetweenFields =
+      gap >= -3 &&
+      ((prev.text.trim().endsWith(':') &&
+        (isFieldHeaderSpan(cur.text) || startsWithKnownFieldKey(cur.text))) ||
+        (cur.text.trim().endsWith(':') && isFieldHeaderSpan(cur.text) && gap >= 0.5) ||
+        (startsWithKnownFieldKey(cur.text) && gap >= 0.5));
+
     const twoSeparateHeaders =
-      gap >= 2.2 && isFieldHeaderSpan(prev.text) && isFieldHeaderSpan(cur.text);
+      colonBoundaryBetweenFields ||
+      (gap >= 2.2 &&
+        ((isFieldHeaderSpan(prev.text) && isFieldHeaderSpan(cur.text)) ||
+          startsWithKnownFieldKey(cur.text) ||
+          (startsWithKnownFieldKey(prev.text) && isFieldHeaderSpan(cur.text))));
 
     if (gap <= maxCellGap && !twoSeparateHeaders) {
       const noSpace = shouldJoinWithoutSpace(prev, cur, gap);
@@ -235,6 +260,7 @@ export async function extractTextFromPdfBytes(data: Uint8Array): Promise<string>
           if (
             rightSpan &&
             !isFieldHeaderSpan(rightSpan.text, label) &&
+            !startsWithKnownFieldKey(rightSpan.text) &&
             horizGap <= 195 &&
             !preferVerticalOverFarMargin
           ) {
