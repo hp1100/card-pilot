@@ -176,6 +176,39 @@ const POPULAR_QUICK_PICKS: Record<
   ],
 };
 
+/**
+ * Bank tile headline — "metric + unit" pattern (Stripe / Vercel / Linear dashboards):
+ * the number always comes FIRST so every tile's figure starts on the same left edge,
+ * and any word (卡槽 / 全行 / 天 / 通过 / slots / clear) becomes ONE muted suffix unit
+ * (~0.75× size, medium weight, 4px gap), e.g. "4/5 卡槽", "0/65 天", "1/6 通过".
+ */
+const TILE_LABEL_TOKEN_RE = /^(?:[\u4e00-\u9fff]+|[A-Za-z]{2,}|\(\d+m\))$/;
+const TILE_LABEL_SPLIT_RE = /([\u4e00-\u9fff]+|[A-Za-z]{2,}|\(\d+m\))/;
+
+function renderTileHeadline(text: string): React.ReactNode {
+  // Non-metric headlines (e.g. shutdown "7年观察期" / "期限不定") stay as one phrase
+  if (!/\d\s*\/\s*\d/.test(text)) {
+    return <span className="text-[15px]">{text}</span>;
+  }
+  const parts = text
+    .split(TILE_LABEL_SPLIT_RE)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const metric = parts.filter((p) => !TILE_LABEL_TOKEN_RE.test(p)).join(' ');
+  const unit = parts
+    .filter((p) => TILE_LABEL_TOKEN_RE.test(p))
+    .map((p) => (/^[A-Z][a-z]+$/.test(p) ? p.toLowerCase() : p))
+    .join(' ');
+  return (
+    <>
+      <span>{metric}</span>
+      {unit && (
+        <span className="ml-1 text-[13px] font-medium tracking-normal text-zinc-500">{unit}</span>
+      )}
+    </>
+  );
+}
+
 const PHONE_LINK_SPLIT_RE = /(\b(?:1-)?8\d{2}-\d{3}-\d{4}\b)/g;
 const PHONE_LINK_TEST_RE = /^(?:1-)?8\d{2}-\d{3}-\d{4}$/;
 
@@ -3378,8 +3411,8 @@ export const App: React.FC = () => {
                           {rule.badgeText ?? st.text}
                         </span>
                       </div>
-                      <div className="text-[17px] leading-snug font-semibold tracking-tight text-zinc-950 tabular-nums">
-                        {rule.headline}
+                      <div className="text-[17px] leading-snug font-semibold tracking-tight text-zinc-950 tabular-nums whitespace-nowrap truncate">
+                        {renderTileHeadline(rule.headline)}
                       </div>
                       <div className="mt-0.5 text-[11px] text-zinc-500 truncate tabular-nums">
                         {rule.subline}
@@ -3843,7 +3876,15 @@ export const App: React.FC = () => {
                       return (
                         <div className="mt-2 rounded-lg border border-dashed border-zinc-200/90 bg-zinc-50/60 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-600 tabular-nums">
                           <span>
-                            {en
+                            {singleHint.reason === 'mass'
+                              ? en
+                                ? `${singleHint.count} ${getIssuerLabel(singleHint.issuer, 'en')} cards closed within the same month${
+                                    singleHint.closedDate ? ` (${singleHint.closedDate.slice(0, 7)})` : ''
+                                  }, none open — possible shutdown`
+                                : `${getIssuerLabel(singleHint.issuer, 'zh')} 有 ${singleHint.count} 张卡同月关闭${
+                                    singleHint.closedDate ? ` (${singleHint.closedDate.slice(0, 7)})` : ''
+                                  }且已无在用卡，疑似杀全家`
+                              : en
                               ? `1 bank-closed ${getIssuerLabel(singleHint.issuer, 'en')} card on report${
                                   singleHint.closedDate ? ` (${singleHint.closedDate})` : ''
                                 } — ignore if closed for inactivity`

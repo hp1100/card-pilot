@@ -17,6 +17,7 @@ import {
   findCatalogCardByText,
   formatYmd,
   parseBulkPasteLines,
+  resolveIssuerShutdowns,
 } from './ruleEngine';
 
 export interface CreditReportParseResult {
@@ -677,8 +678,10 @@ function isStandaloneCreditorCandidate(line: string): boolean {
 
   // All-caps creditor / credit union / store card line e.g. "NAVY FCU", "THUMBS UP! RETAIL CREDIT CARD", "U.S. BANK CASH+"
   if (/^[A-Z][A-Z0-9 /'&.,!+*()-]{2,52}$/.test(cleanTitle) && /[A-Z]{3}/.test(cleanTitle)) {
-    // Exclude month grids like "JAN FEB MAR APR MAY JUN" or "OK OK OK OK" or "CCCCCCC1CCCC"
-    if (/^(?:(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|OK|ND|NR|NA|CUR|CO|\d{2,4})\s*)+$/.test(cleanTitle)) {
+    // Exclude month grids like "JAN FEB MAR APR MAY JUN" or "OK OK OK OK" or "CCCCCCC1CCCC", and Experian printable
+    // payment-history status codes ("CLS" closed, "ND" no data, "CO" charge-off, "VS" voluntary surrender, "RF", "FC", "BK"...)
+    // which otherwise split the tradeline and orphan the trailing "Comments: Account closed at credit grantor's request"!
+    if (/^(?:(?:JAN|FEB|MAR|APR|MAY|JUN|JUL|AUG|SEP|OCT|NOV|DEC|OK|ND|NR|NA|CUR|CO|CLS|CLO|VS|RF|FC|BK|PP|IR|TN|UN|CRD|\d{2,4})\s*)+$/.test(cleanTitle)) {
       return false;
     }
     if (/^[C0-9-]{6,}$/.test(cleanTitle)) return false;
@@ -698,13 +701,47 @@ interface RawTradelineBlock {
   sectionHint: 'account' | 'non_card' | 'closed_section';
 }
 
+/**
+ * Detects issuer-initiated ("杀全家") closures across EX / EQ / TU / Credit Karma / Tri-Merge wording variants:
+ *  - "Account closed at credit grantor's request" (Metro 2 special comment "M", Experian / myFICO)
+ *  - "Closed by credit grantor" / "Account closed by credit grantor" (TU / Credit Karma / Equifax narrative)
+ *  - "CLSD BY CRDT GRNTR" / "ACCT CLOSED BY GRANTOR" (tri-merge abbreviations)
+ *  - "Credit line closed - grantor's request" (Equifax narrative; ambiguous "reported by subscriber" intentionally NOT counted)
+ *  - "Closed by creditor / lender / issuer", "Creditor closed account", "Card revoked by issuer"
+ *  - Line-wrapped / Chromium-broken spacing ("gr antor's req uest") via whitespace-squashed matching
+ * Explicitly excludes consumer-requested closures and inactivity / non-use closures (not a shutdown signal).
+ */
+const GRANTOR_SQUASHED_RE =
+  /(?:acc(?:oun)?t)?(?:closed|cl(?:o)?s(?:e)?d|cancel+ed|revoked|terminated)(?:at|by)(?:the)?(?:cr(?:e)?d(?:i)?t)?(?:gr(?:a)?nt(?:o)?r|creditor(?!s)|lender(?!s)|issuer(?!s))|(?:credit)?grantor\S{0,2}request|(?:credit)?grantor(?:has)?closed|creditor(?:has)?closed(?:the)?(?:account|acct)|creditlineclosed[-–—:,]*(?:\(?(?:credit)?grantor|reportedby(?:credit)?grantor|bycreditor)|closedbycg(?![a-z])/;
+const GRANTOR_EXCLUDE_SQUASHED_RE =
+  /(?:consumer|customer|cardholder)\S{0,2}request|(?:closed|cancel+ed)(?:at|by)(?:the)?(?:consumer|customer|cardholder)|reportedbyconsumer|inactiv|non-?use|lackofuse|dormant/;
+
+/** A wrapped remark tail like "request" / "grantor's request." / "credit grantor" — never a new creditor header */
+function isRemarkContinuation(next: string): boolean {
+  const t = next.trim();
+  if (!t || /^https?:/i.test(t) || FIELD_LINE_PREFIX_RE.test(t)) return false;
+  return /^[a-z]/.test(t) || /^(?:credit\s+)?grantor|^request\b|^creditor'?s?\s+request/i.test(t);
+}
+
+function squashForGrantor(s: string): string {
+  return s
+    .toLowerCase()
+    .replace(/[‘’`´]/g, "'")
+    .replace(/[\s><|•·*_]+/g, '');
+}
+
 function detectClosedByGrantor(lines: string[]): boolean {
   const GRANTOR_CLOSE_INLINE_RE =
     /\b(?:account\s+)?(?:closed|cancel+ed|revoked|terminated)\s+(?:at\s+(?:credit\s+)?grantor\S{0,4}\s+request|by\s+(?:credit\s+)?grantor|by\s+creditor)\b|\bcredit\s+grantor\s+closed\b/i;
 
+  const hitIsInactivity = (window: string): boolean => GRANTOR_EXCLUDE_SQUASHED_RE.test(window);
+
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i].replace(/[><]/g, ' ').trim();
-    if (GRANTOR_CLOSE_INLINE_RE.test(l)) return true;
+    if (GRANTOR_CLOSE_INLINE_RE.test(l)) {
+      const win = squashForGrantor(`${l} ${lines[i + 1] ?? ''}`);
+      if (!hitIsInactivity(win)) return true;
+    }
 
     // Multi-column PDF line wrap (e.g. "Status:Closed, Account Closed By" ... "$6,134" ... "Grantor")
     if (/\b(?:account\s+)?(?:closed|cancel+ed)\s+(?:by|at)\s*(?:credit)?\s*$/i.test(l)) {
@@ -715,6 +752,17 @@ function detectClosedByGrantor(lines: string[]): boolean {
         }
       }
     }
+  }
+
+  // Whitespace-squashed sliding window (2 consecutive lines) — robust to PDF wraps & broken glyph spacing
+  for (let i = 0; i < lines.length; i++) {
+    const win = squashForGrantor(`${lines[i]} ${lines[i + 1] ?? ''}`);
+    const m = win.match(GRANTOR_SQUASHED_RE);
+    if (!m) continue;
+    // Exclude when the same phrase window explicitly says consumer request / inactivity
+    const around = win.slice(Math.max(0, (m.index ?? 0) - 40), (m.index ?? 0) + m[0].length + 50);
+    if (hitIsInactivity(around)) continue;
+    return true;
   }
   return false;
 }
@@ -747,6 +795,11 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
   let currentHasOpenedDate = false;
   let currentSawOpenedField = false;
   let currentHasAcctNum = false;
+  // Experian printable report: "Contact info / Address / <CITY IN CAPS> / Phone number / Comments: ..." sits at the
+  // END of each tradeline. Uppercase address lines must NOT be mistaken for a new creditor header, otherwise the
+  // trailing "Comments: Account closed at credit grantor's request" gets orphaned into a junk block (泥潭 27/30 楼).
+  let inContactInfo = false;
+  let lastFlushedBlock = null as RawTradelineBlock | null;
   let skippedInquiryCount = 0;
 
   const parsedHardPulls: HardPullRecord[] = [];
@@ -799,8 +852,10 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
         }
       }
       blocks.push(current);
+      lastFlushedBlock = current;
     }
     current = null;
+    inContactInfo = false;
     currentHasOpenedDate = false;
     currentSawOpenedField = false;
     currentHasAcctNum = false;
@@ -809,6 +864,54 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
+    // Orphaned closure remark (tradeline tail pushed past a page break / section header): re-attach to the
+    // previous tradeline when no new tradeline has started collecting fields yet.
+    if (
+      /^(?:comments?|remarks?|narrative(?:\s+codes?)?)\s*:/i.test(line) &&
+      lastFlushedBlock &&
+      !inExcludedSection &&
+      (!current || (!current.isTriMerge && !currentSawOpenedField && !currentHasAcctNum && current.lines.length <= 3)) &&
+      !lastFlushedBlock.lines.some((x) => /^(?:comments?|remarks?|narrative(?:\s+codes?)?)\s*:/i.test(x))
+    ) {
+      lastFlushedBlock.lines.push(line);
+      if (
+        i + 1 < lines.length &&
+        isRemarkContinuation(lines[i + 1])
+      ) {
+        lastFlushedBlock.lines.push(lines[i + 1]);
+        i++;
+      }
+      continue;
+    }
+
+    if (current && /^contact\s+info(?:rmation)?$/i.test(line)) {
+      inContactInfo = true;
+      current.lines.push(line);
+      continue;
+    }
+    if (inContactInfo && current) {
+      current.lines.push(line);
+      if (/^(?:comments?|remarks?)\s*:/i.test(line)) {
+        inContactInfo = false;
+        const nxt = lines[i + 1] ?? '';
+        if (nxt && isRemarkContinuation(nxt)) {
+          current.lines.push(nxt);
+          i++;
+        }
+      } else if (
+        /^account\s+info$/i.test(line) ||
+        /^(?:account\s+name|creditor(?:\s+name)?)\s*:/i.test(line) ||
+        ACCOUNT_SECTION_RE.test(line) ||
+        EXCLUDED_SECTION_RE.test(line) ||
+        NON_CARD_SECTION_RE.test(line)
+      ) {
+        // Safety valve: contact section ended without a Comments line — re-process this line normally
+        current.lines.pop();
+        inContactInfo = false;
+        i--;
+      }
+      continue;
+    }
     // Bureau section detection for 3-bureau combined reports
     if (/^experian(?:\s+credit\s+report)?$/i.test(line)) {
       currentBureau = 'EX';
@@ -2323,15 +2426,23 @@ export function formatReportImportSummary(
 
   const checkCards = finalWalletCards ?? res.cards;
   const autoShutdownHits: { issuer: IssuerId; count: number }[] = [];
-  const seenIss = new Set<IssuerId>();
-  for (const c of res.cards) {
-    if (c.issuer === 'Other' || seenIss.has(c.issuer)) continue;
-    seenIss.add(c.issuer);
-    const issPrimary = checkCards.filter((x) => x.issuer === c.issuer && x.kind !== 'au');
-    const openCnt = issPrimary.filter((x) => !x.closed).length;
-    const grantorCnt = issPrimary.filter((x) => x.closed && x.closedByGrantor).length;
-    if (openCnt === 0 && grantorCnt >= 2) {
-      autoShutdownHits.push({ issuer: c.issuer, count: grantorCnt });
+  const suspectHits: { issuer: IssuerId; count: number }[] = [];
+  const importedIssuers = new Set<IssuerId>(res.cards.map((c) => c.issuer));
+  const resolved = resolveIssuerShutdowns({
+    state: 'CA',
+    hasBoaRelationship: false,
+    excludeAuFrom524: false,
+    cards: checkCards,
+  });
+  for (const iss of importedIssuers) {
+    const sd = resolved.active[iss];
+    if (sd && sd.source === 'auto') {
+      autoShutdownHits.push({ issuer: iss, count: sd.grantorClosedCount });
+      continue;
+    }
+    const hint = resolved.singleHints[iss];
+    if (hint?.reason === 'mass' && hint.count) {
+      suspectHits.push({ issuer: iss, count: hint.count });
     }
   }
 
@@ -2349,6 +2460,12 @@ export function formatReportImportSummary(
         .map((h) => `${getIssuerLabel(h.issuer, 'en')} (${h.count} grantor-closed)`)
         .join(', ');
       parts.push(`auto-flagged Shutdown blacklist for ${sdLabels}`);
+    }
+    if (suspectHits.length > 0) {
+      const sLabels = suspectHits
+        .map((h) => `${getIssuerLabel(h.issuer, 'en')} (${h.count} closed same month)`)
+        .join(', ');
+      parts.push(`possible shutdown: ${sLabels} — tap the bank tile to mark`);
     }
     if (skippedTotal > 0) {
       parts.push(
@@ -2376,6 +2493,12 @@ export function formatReportImportSummary(
       .map((h) => `${getIssuerLabel(h.issuer, 'zh')} (${h.count} 张银行主动关户)`)
       .join('、');
     parts.push(`自动识别 ${sdLabels} 标为杀全家`);
+  }
+  if (suspectHits.length > 0) {
+    const sLabels = suspectHits
+      .map((h) => `${getIssuerLabel(h.issuer, 'zh')} (${h.count} 张同月关闭)`)
+      .join('、');
+    parts.push(`疑似杀全家：${sLabels}，点对应银行卡片可一键标记`);
   }
   if (skippedTotal > 0) {
     parts.push(`已自动过滤 ${skippedTotal} 项${importedHpCount > 0 ? '车贷/房贷' : '车贷/房贷/HP'}`);

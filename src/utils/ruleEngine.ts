@@ -217,6 +217,9 @@ export interface EffectiveIssuerShutdown {
 export interface SingleGrantorClosedHint {
   issuer: IssuerId;
   closedDate?: string;
+  /** 'grantor' = exactly 1 explicit bank-closed remark; 'mass' = ≥2 cards closed within the same ~31-day window with 0 open left */
+  reason?: 'grantor' | 'mass';
+  count?: number;
 }
 
 export const SHUTDOWN_TRACKED_ISSUERS: IssuerId[] = [
@@ -247,10 +250,20 @@ export function resolveIssuerShutdowns(
     const issPrimary = profile.cards.filter(
       (c) => c.issuer === iss && c.kind !== 'au' && isCardOpenedBy(c, today)
     );
-    const openCount = issPrimary.filter((c) => isCardOpenAt(c, today)).length;
     const grantorClosed = issPrimary.filter(
       (c) => !isCardOpenAt(c, today) && Boolean(c.closedByGrantor)
     );
+    // Ignore "open" cards that are almost certainly manual-entry duplicates of a bank-closed report tradeline
+    // (same issuer, opened within ±45 days) — after a real shutdown no card at that issuer can remain open.
+    const openCount = issPrimary.filter(
+      (c) =>
+        isCardOpenAt(c, today) &&
+        !grantorClosed.some(
+          (g) =>
+            g.kind === c.kind &&
+            Math.abs(diffDays(parseLocalDate(g.openedDate), parseLocalDate(c.openedDate))) <= 45
+        )
+    ).length;
     const validClosedDates = grantorClosed
       .map((c) => c.closedDate)
       .filter((dt): dt is string => Boolean(dt) && diffDays(parseLocalDate(dt!), today) >= 0)
@@ -309,11 +322,52 @@ export function resolveIssuerShutdowns(
         phase,
         grantorClosedCount: grantorClosed.length,
       };
-    } else if (openCount === 0 && grantorClosed.length === 1) {
-      singleHints[iss] = {
-        issuer: iss,
-        ...(latestGrantorDate ? { closedDate: latestGrantorDate } : {}),
-      };
+    } else if (openCount === 0) {
+      // Mass-closure heuristic: report shows only "Closed" without a grantor remark, but ≥2 cards at this
+      // issuer were all closed within the same ~31-day window → soft hint with one-click "Mark Shutdown".
+      const closedWithDate = issPrimary
+        .filter((c) => !isCardOpenAt(c, today) && c.closedDate && diffDays(parseLocalDate(c.closedDate), today) >= 0)
+        .map((c) => c.closedDate!)
+        .sort();
+      let bestCount = 0;
+      let bestDate: string | undefined;
+      for (let a = 0; a < closedWithDate.length; a++) {
+        let b = a;
+        while (
+          b + 1 < closedWithDate.length &&
+          diffDays(parseLocalDate(closedWithDate[a]), parseLocalDate(closedWithDate[b + 1])) <= 31
+        ) {
+          b++;
+        }
+        const cnt = b - a + 1;
+        if (cnt >= bestCount) {
+          bestCount = cnt;
+          bestDate = closedWithDate[b];
+        }
+      }
+      if (bestCount < 2) {
+        // Wallets entered before auto-detection existed (or closed without a date): ≥2 closed, 0 open, no closed dates
+        const undatedClosed = issPrimary.filter((c) => !isCardOpenAt(c, today) && !c.closedDate).length;
+        if (undatedClosed >= 2 && closedWithDate.length === 0) {
+          bestCount = undatedClosed;
+          bestDate = undefined;
+        }
+      }
+      if (bestCount >= 2) {
+        singleHints[iss] = {
+          issuer: iss,
+          reason: 'mass',
+          count: bestCount,
+          ...(bestDate ? { closedDate: bestDate } : {}),
+        };
+      } else if (grantorClosed.length === 1) {
+        singleHints[iss] = {
+          issuer: iss,
+          reason: 'grantor',
+          count: 1,
+          ...(latestGrantorDate ? { closedDate: latestGrantorDate } : {}),
+        };
+      }
     }
   }
 
@@ -3443,6 +3497,25 @@ export function mergeImportedCards(existing: UserCard[], incoming: UserCard[]): 
         };
         continue;
       }
+    }
+
+    // Fuzzy fallback: reconcile a report tradeline with the user's pre-existing manually entered card when the
+    // dates differ slightly (user typed approval day vs bureau "Date Opened", ±31 days). Only matches cards that
+    // were already in the wallet before this import AND requires a single unambiguous candidate. This prevents a
+    // stale "open" manual duplicate from masking a bank-closed (杀全家) tradeline.
+    if (matchIdx < 0 && inc.issuer !== 'Other') {
+      const incT = parseLocalDate(inc.openedDate);
+      const cands: number[] = [];
+      for (let idx = 0; idx < existing.length; idx++) {
+        if (claimedUnidentifiedMatch.has(idx)) continue;
+        const ex = result[idx];
+        if (ex.issuer !== inc.issuer || ex.kind !== inc.kind) continue;
+        if (inc.catalogId && ex.catalogId && ex.catalogId !== inc.catalogId) continue;
+        if (ex.amexSlot && inc.amexSlot && ex.amexSlot !== inc.amexSlot) continue;
+        if (Math.abs(diffDays(parseLocalDate(ex.openedDate), incT)) > 31) continue;
+        cands.push(idx);
+      }
+      if (cands.length === 1) matchIdx = cands[0];
     }
 
     if (matchIdx >= 0) {
