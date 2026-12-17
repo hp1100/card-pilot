@@ -77,6 +77,8 @@ import {
   parseCreditReportText,
   smartParseImportText,
   upgradeUnidentifiedCard,
+  productChangeCard,
+  getProductChangeCandidates,
 } from './utils/creditReportParser';
 import { extractTextFromPdfFile } from './utils/pdfExtractor';
 
@@ -561,6 +563,7 @@ export const App: React.FC = () => {
   const [editDate, setEditDate] = useState('');
   const [editFee, setEditFee] = useState('0');
   const [editKind, setEditKind] = useState<CardKind>('personal');
+  const [editFeeOpen, setEditFeeOpen] = useState(false);
 
   // Smart Import (PDF / Credit Report / Bulk Paste / Sync Code) drawer state
   const [pasteOpen, setPasteOpen] = useState(false);
@@ -734,6 +737,9 @@ export const App: React.FC = () => {
     setEditDate(card.openedDate);
     setEditFee(String(card.annualFee));
     setEditKind(card.kind);
+    const editCat = card.catalogId ? CARD_CATALOG.find((x) => x.id === card.catalogId) : undefined;
+    // Catalog cards with the standard fee: show a compact "$95 ✎" chip; custom / overridden fees: show the input
+    setEditFeeOpen(!editCat || editCat.annualFee !== card.annualFee);
   };
 
   const saveEditCard = (card: UserCard) => {
@@ -783,6 +789,15 @@ export const App: React.FC = () => {
     updateProfile({
       cards: profile.cards.map((c) => (c.id === cardId ? upgradeUnidentifiedCard(c, cat) : c)),
     });
+  };
+
+  const handleProductChange = (cardId: string, catalogId: string) => {
+    const cat = CARD_CATALOG.find((c) => c.id === catalogId);
+    if (!cat) return;
+    updateProfile({
+      cards: profile.cards.map((c) => (c.id === cardId ? productChangeCard(c, cat) : c)),
+    });
+    setEditFee(String(cat.annualFee));
   };
 
   const handleQuickYearMonth = (targetYear: number, targetMonth: number) => {
@@ -2926,7 +2941,7 @@ export const App: React.FC = () => {
                                   type="button"
                                   onClick={() => startEditCard(card)}
                                   className="p-1 text-zinc-400 hover:text-zinc-700"
-                                  title={en ? 'Edit date or annual fee' : '修改日期或年费'}
+                                  title={en ? 'Edit date, fee or product change' : '修改日期、年费或转卡'}
                                 >
                                   <Pencil className="w-3.5 h-3.5" />
                                 </button>
@@ -2994,16 +3009,87 @@ export const App: React.FC = () => {
                                 <option value="au">{en ? 'AU' : '副卡'}</option>
                               </select>
                             </div>
-                            <div className="flex items-center h-8 sm:h-7 rounded border border-zinc-200/80 px-1.5 text-xs w-20">
-                              <span className="text-zinc-400 mr-0.5">$</span>
-                              <input
-                                type="number"
-                                min={0}
-                                value={editFee}
-                                onChange={(e) => setEditFee(e.target.value)}
-                                className="w-full tabular-nums focus:outline-none"
-                              />
-                            </div>
+                            {editFeeOpen ? (
+                              <div className="flex items-center h-8 sm:h-7 rounded border border-zinc-200/80 px-1.5 text-xs w-20">
+                                <span className="text-zinc-400 mr-0.5">$</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  value={editFee}
+                                  onChange={(e) => setEditFee(e.target.value)}
+                                  aria-label={en ? 'Annual fee' : '年费'}
+                                  className="w-full tabular-nums focus:outline-none"
+                                />
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setEditFeeOpen(true)}
+                                title={
+                                  en
+                                    ? 'Annual fee (tap to override, e.g. grandfathered or waived fee)'
+                                    : '年费（老年费未涨 / 挑战免年费等可点击修改）'
+                                }
+                                className="h-8 sm:h-7 px-1.5 rounded text-xs text-zinc-500 tabular-nums inline-flex items-center gap-0.5 hover:bg-zinc-50 hover:text-zinc-800"
+                              >
+                                ${editFee}
+                                <Pencil className="w-2.5 h-2.5 opacity-60" />
+                              </button>
+                            )}
+                            {card.issuer !== 'Other' &&
+                              (() => {
+                                const { sameFamily, others } = getProductChangeCandidates(card);
+                                if (sameFamily.length + others.length === 0) return null;
+                                return (
+                                  <div
+                                    className="relative overflow-hidden h-8 sm:h-7 rounded border border-zinc-200/80 bg-white px-2 text-xs inline-flex items-center gap-1 hover:bg-zinc-50"
+                                    title={
+                                      en
+                                        ? 'Product change keeps the same account: open date, 5/24 clock & AF anniversary stay unchanged'
+                                        : '转卡保留同一账户：开卡日、5/24 计时与年费周年日不变'
+                                    }
+                                  >
+                                    <span>{en ? 'Product change' : '转卡 PC'}</span>
+                                    <ChevronDown className="w-3 h-3 text-zinc-400 shrink-0" />
+                                    <select
+                                      aria-label={en ? 'Product change to another card' : '转卡到同行其他卡种'}
+                                      value=""
+                                      onChange={(e) => {
+                                        if (e.target.value) handleProductChange(card.id, e.target.value);
+                                      }}
+                                      className="absolute inset-0 w-full h-full min-w-0 max-w-full opacity-0 cursor-pointer"
+                                    >
+                                      <option value="">
+                                        {en ? 'Product change to…' : '转卡为…（开卡日不变）'}
+                                      </option>
+                                      {sameFamily.length > 0 && (
+                                        <optgroup label={en ? 'Common PC paths' : '常见转卡路径'}>
+                                          {sameFamily.map((cand) => (
+                                            <option key={cand.id} value={cand.id}>
+                                              {formatCardWithFee(getCatalogCardName(cand, lang), cand.annualFee)}
+                                            </option>
+                                          ))}
+                                        </optgroup>
+                                      )}
+                                      {others.length > 0 && (
+                                        <optgroup
+                                          label={
+                                            en
+                                              ? `Other ${getIssuerLabel(card.issuer, 'en')} cards`
+                                              : `${getIssuerLabel(card.issuer, 'zh')} 其他卡`
+                                          }
+                                        >
+                                          {others.map((cand) => (
+                                            <option key={cand.id} value={cand.id}>
+                                              {formatCardWithFee(getCatalogCardName(cand, lang), cand.annualFee)}
+                                            </option>
+                                          ))}
+                                        </optgroup>
+                                      )}
+                                    </select>
+                                  </div>
+                                );
+                              })()}
                             <button
                               type="button"
                               onClick={() => {

@@ -2094,6 +2094,79 @@ export function smartParseImportText(rawText: string):
  * 1-tap upgrade of a generic credit-report tradeline (e.g. JPMCB CARD / AMEX)
  * to a specific catalog card while preserving open date, closed status, and AU responsibility.
  */
+/**
+ * Product change (转卡 / PC): same account → keeps open date (5/24 clock, AF anniversary), closed status and
+ * shutdown flags; switches the product (catalogId, annual fee, Amex slot, family rules, downgrade path).
+ * Name keeps the ORIGINAL product as the left side: "Chase Sapphire Preferred (CSP) → Chase Freedom Unlimited (CFU)".
+ */
+export function productChangeCard(card: UserCard, catalog: CatalogCard): UserCard {
+  if (card.unidentified && !card.catalogId) return upgradeUnidentifiedCard(card, catalog);
+  const origin = card.name.split(/\s*(?:->|→)\s*/).filter(Boolean)[0] ?? card.name;
+  const originCat = findCatalogCardByText(origin);
+  // PC back to the original product → drop the arrow entirely
+  const name =
+    originCat?.id === catalog.id || origin === catalog.name ? catalog.name : `${origin} → ${catalog.name}`;
+  const keepAu = card.kind === 'au';
+  return {
+    ...card,
+    catalogId: catalog.id,
+    name,
+    issuer: catalog.issuer,
+    annualFee: catalog.annualFee,
+    amexSlot: catalog.amexSlot,
+    reportsToPersonal: keepAu ? true : catalog.reportsToPersonal,
+    downgradeTo: catalog.downgradeTo,
+    unidentified: false,
+  };
+}
+
+/** Common real-world PC lanes (DoC / USCardForum DPs) — shown first in the 转卡 dropdown */
+const PC_LANES: string[][] = [
+  ['chase-csr', 'chase-csp', 'chase-cff', 'chase-cfu', 'chase-freedom-og', 'chase-freedom-rise'],
+  ['chase-marriott-boundless', 'chase-marriott-bountiful', 'chase-marriott-bold', 'chase-ritz'],
+  ['chase-ihg-premier', 'chase-ihg-traveler'],
+  ['chase-ua-gateway', 'chase-ua-explorer', 'chase-ua-quest', 'chase-ua-club'],
+  ['chase-sw-plus', 'chase-sw-premier', 'chase-sw-priority'],
+  ['chase-cic', 'chase-ciu', 'chase-cip', 'chase-ci-premier', 'chase-csr-biz'],
+  ['amex-plat', 'amex-plat-schwab', 'amex-plat-ms', 'amex-gold', 'amex-green'],
+  ['amex-aspire', 'amex-surpass', 'amex-hilton'],
+  ['amex-brilliant', 'amex-bevy', 'amex-marriott-legacy'],
+  ['amex-bce', 'amex-bcp', 'amex-everyday'],
+  ['amex-delta-blue', 'amex-delta-gold', 'amex-delta-plat', 'amex-delta-reserve'],
+  ['amex-delta-gold-biz', 'amex-delta-plat-biz', 'amex-delta-reserve-biz'],
+  ['amex-biz-plat', 'amex-biz-gold', 'amex-biz-green', 'amex-plum'],
+  ['citi-strata-elite', 'citi-strata-premier', 'citi-strata', 'citi-custom-cash', 'citi-double-cash', 'citi-syw-legacy'],
+  ['citi-aa-mileup', 'citi-aa-plat', 'citi-aa-globe', 'citi-aa-exec'],
+  ['boa-123', 'boa-123-affiliate', 'boa-ucr', 'boa-tr', 'boa-pr', 'boa-pre'],
+  ['boa-atmos-ascent', 'boa-atmos-summit'],
+  ['c1-vx', 'c1-venture', 'c1-ventureone', 'c1-savor', 'c1-quicksilver'],
+  ['usb-uar', 'usb-connect', 'usb-go', 'usb-cash-plus', 'usb-smartly', 'usb-shopper'],
+  ['wf-autograph', 'wf-autograph-journey', 'wf-active-cash'],
+  ['bilt-blue', 'bilt-obsidian', 'bilt-palladium'],
+];
+
+/** Plausible PC targets: same issuer & personal/business line (Amex: Charge↔Charge, Credit↔Credit); common PC lane first */
+export function getProductChangeCandidates(card: UserCard): { sameFamily: CatalogCard[]; others: CatalogCard[] } {
+  const cur = card.catalogId ? CARD_CATALOG.find((c) => c.id === card.catalogId) : undefined;
+  const wantKind = card.kind === 'business' ? 'business' : 'personal';
+  const pool = CARD_CATALOG.filter(
+    (c) =>
+      c.issuer === card.issuer &&
+      c.id !== card.catalogId &&
+      c.kind === wantKind &&
+      (card.issuer !== 'Amex' || !card.amexSlot || c.amexSlot === card.amexSlot)
+  );
+  const lane = cur ? PC_LANES.find((l) => l.includes(cur.id)) : undefined;
+  const fam = cur?.family;
+  const sameFamily = lane
+    ? lane.map((id) => pool.find((c) => c.id === id)).filter((c): c is CatalogCard => Boolean(c))
+    : fam
+    ? pool.filter((c) => c.family === fam)
+    : [];
+  const others = pool.filter((c) => !sameFamily.includes(c));
+  return { sameFamily, others };
+}
+
 export function upgradeUnidentifiedCard(card: UserCard, catalog: CatalogCard): UserCard {
   const keepAu = card.kind === 'au';
   return {
@@ -2197,7 +2270,11 @@ function unpackCard(t: CompactCardTuple): UserCard | null {
   const unidentified = Boolean(flags & 16);
   const amexSlot: AmexSlotType | undefined =
     issuer === 'Amex' ? (flags & 32 ? 'charge' : 'credit') : undefined;
-  const cat = !unidentified ? findCatalogCardByText(name) : undefined;
+  const arrowRight = name.split(/\s*(?:->|→)\s*/).filter(Boolean);
+  const cat = !unidentified
+    ? (arrowRight.length >= 2 ? findCatalogCardByText(arrowRight[arrowRight.length - 1]) : undefined) ??
+      findCatalogCardByText(name)
+    : undefined;
 
   return {
     id: crypto.randomUUID(),
