@@ -339,6 +339,26 @@ function createEmptyProfile(): ProfileData {
   };
 }
 
+const LEGACY_CATALOG_FEE_NAMES = new Set([
+  'Amex Hilton Honors (无年费)',
+  'Amex Hilton Honors ($0 AF)',
+  'Amex Marriott Bonvoy ($95 老版 SPG / 转卡版)',
+  'Amex Marriott Bonvoy ($95 Legacy SPG / PC Only)',
+  'Citi Strata (无年费 · 原 Rewards+)',
+  'Citi Strata ($0 AF · Formerly Rewards+)',
+  'Capital One Spark Cash Plus ($150 Charge)',
+  'Capital One Venture Business ($95 · 不上个人信报)',
+  'Capital One Venture Business ($95 · No Personal Reporting)',
+  'Wells Fargo Choice Privileges Select ($95)',
+  'Wells Fargo One Key+ ($99)',
+  'Barclays Wyndham Earner Plus ($75)',
+]);
+
+function formatCardWithFee(label: string, fee: number): string {
+  if (new RegExp(`\\$\\s*${fee}\\b`).test(label)) return label;
+  return `${label} ($${fee})`;
+}
+
 function migrateProfileCards(cards: UserCard[]): UserCard[] {
   return cards.map((c) => {
     if (c.unidentified && !c.catalogId) return c;
@@ -348,6 +368,7 @@ function migrateProfileCards(cards: UserCard[]): UserCard[] {
     if (!cat) return c;
     return {
       ...c,
+      name: LEGACY_CATALOG_FEE_NAMES.has(c.name) ? cat.name : c.name,
       catalogId: cat.id,
       downgradeTo: cat.downgradeTo,
       amexSlot: c.amexSlot ?? cat.amexSlot,
@@ -1880,22 +1901,25 @@ export const App: React.FC = () => {
                   {urgentFeeItems
                     .slice(0, 2)
                     .map((item) => {
-                      const cName = getUserCardDisplayName(item.card, lang);
+                      const cNameWithFee = formatCardWithFee(
+                        getUserCardDisplayName(item.card, lang),
+                        item.card.annualFee
+                      );
                       if (item.daysFromToday === 0) {
                         return en
-                          ? `${cName} ($${item.card.annualFee}) hits anniversary today`
-                          : `${cName} ($${item.card.annualFee}) 今日满周年`;
+                          ? `${cNameWithFee} hits anniversary today`
+                          : `${cNameWithFee} 今日满周年`;
                       }
                       if (item.daysFromToday < 0) {
                         return en
-                          ? `${cName} ($${item.card.annualFee}) ${Math.abs(item.daysFromToday)}d past anniversary`
-                          : `${cName} ($${item.card.annualFee}) 已满周年 ${Math.abs(
+                          ? `${cNameWithFee} ${Math.abs(item.daysFromToday)}d past anniversary`
+                          : `${cNameWithFee} 已满周年 ${Math.abs(
                               item.daysFromToday
                             )} 天`;
                       }
                       return en
-                        ? `${cName} ($${item.card.annualFee}) in ${item.daysFromToday}d`
-                        : `${item.daysFromToday} 天后 ${cName} ($${item.card.annualFee})`;
+                        ? `${cNameWithFee} in ${item.daysFromToday}d`
+                        : `${item.daysFromToday} 天后 ${cNameWithFee}`;
                     })
                     .join(' · ')}
                   {urgentFeeItems.length > 2
@@ -2835,7 +2859,10 @@ export const App: React.FC = () => {
                                           <optgroup key={grp.label} label={grp.label}>
                                             {grp.items.map((cand) => (
                                               <option key={cand.id} value={cand.id}>
-                                                {getCatalogCardName(cand, lang)} (${cand.annualFee})
+                                                {formatCardWithFee(
+                                                  getCatalogCardName(cand, lang),
+                                                  cand.annualFee
+                                                )}
                                               </option>
                                             ))}
                                           </optgroup>
@@ -3879,7 +3906,10 @@ export const App: React.FC = () => {
                       className={`truncate ${targetCheck ? 'text-zinc-900 font-medium' : 'text-zinc-500'}`}
                     >
                       {targetCheck
-                        ? `${getCatalogCardName(targetCheck.target, lang)} ($${targetCheck.target.annualFee})`
+                        ? formatCardWithFee(
+                            getCatalogCardName(targetCheck.target, lang),
+                            targetCheck.target.annualFee
+                          )
                         : issuerFilterMode === 'single'
                         ? en
                           ? `Select ${selectedIssuerDisplay} card (${groupedTargetOptions.totalCount} cards · family & hidden rules)…`
@@ -3908,7 +3938,7 @@ export const App: React.FC = () => {
                         <optgroup key={grp.label} label={grp.label}>
                           {grp.cards.map((c) => (
                             <option key={c.id} value={c.id}>
-                              {getCatalogCardName(c, lang)} (${c.annualFee})
+                              {formatCardWithFee(getCatalogCardName(c, lang), c.annualFee)}
                             </option>
                           ))}
                         </optgroup>
