@@ -188,7 +188,7 @@ const POPULAR_QUICK_PICKS: Record<
  * Bank tile headline — "metric + unit" pattern (Stripe / Vercel / Linear dashboards):
  * the number always comes FIRST so every tile's figure starts on the same left edge,
  * and any word (卡槽 / 全行 / 天 / 通过 / slots / clear) becomes ONE muted suffix unit
- * (~0.75× size, medium weight, 4px gap), e.g. "4/5 卡槽", "0/65 天", "0/1 半年".
+ * (~0.75× size, medium weight, 4px gap), e.g. "4/5 卡槽", "0/65 天".
  */
 const TILE_LABEL_TOKEN_RE = /^(?:[\u4e00-\u9fff]+|[A-Za-z]{2,}|\(\d+m\))$/;
 const TILE_LABEL_SPLIT_RE = /([\u4e00-\u9fff]+|[A-Za-z]{2,}|\(\d+m\))/;

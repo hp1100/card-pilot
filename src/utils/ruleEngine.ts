@@ -1830,7 +1830,7 @@ export function evaluateAllRules(
 
   const c1Metrics: IssuerRuleMetric[] = [
     {
-      label: en ? 'C1 new in 6m' : '本行半年新卡',
+      label: en ? 'C1 in 6m' : '本行 6 月',
       value: `${c1Last6m.length}/1`,
       status: c1Blocked ? 'blocked' : 'ok',
     },
@@ -1869,19 +1869,19 @@ export function evaluateAllRules(
     issuer: 'CapitalOne',
     label: 'Capital One',
     status: c1Blocked ? 'blocked' : c1HighRevolvingRisk ? 'warn' : 'ok',
-    // Real count (C1 cards opened in past 6 months / limit 1) instead of the rule name "1/6", which read like "1 of 6"
-    headline: en ? `${c1Last6m.length}/1 (6m)` : `半年 ${c1Last6m.length}/1`,
+    // Same notation as Chase "x/24" & Citi "x/65天": C1 cards opened in the past 6 months (1/6 rule)
+    headline: `${c1Last6m.length}/6`,
     subline: c1Blocked
       ? en
-        ? `Unlocks ${c1Unlock}`
-        : `${c1Unlock} 解锁`
+        ? `1/6 cooldown · unlocks ${c1Unlock}`
+        : `1/6 冷却 · ${c1Unlock} 解锁`
       : c1HighRevolvingRisk
       ? en
-        ? `${totalOpenPersonal} open · Check Pre-approval`
-        : `在用 ${totalOpenPersonal} 卡 · 严查 Pre-approval`
+        ? `1/6 clear · ${totalOpenPersonal} open · Pre-approval`
+        : `1/6 通过 · 在用 ${totalOpenPersonal} 卡 · 严查预批`
       : en
-      ? 'No C1 card in past 6m'
-      : '半年内无 C1 新卡',
+      ? '1/6 clear · no C1 in past 6m'
+      : '1/6 通过 · 半年内无 C1 新卡',
     metrics: c1Metrics,
     alerts: c1Alerts,
     details: c1Details,
