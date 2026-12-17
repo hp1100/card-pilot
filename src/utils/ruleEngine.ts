@@ -1830,7 +1830,7 @@ export function evaluateAllRules(
 
   const c1Metrics: IssuerRuleMetric[] = [
     {
-      label: en ? 'C1 1/6m' : '本行 1/6',
+      label: en ? 'C1 new in 6m' : '本行半年新卡',
       value: `${c1Last6m.length}/1`,
       status: c1Blocked ? 'blocked' : 'ok',
     },
@@ -1869,7 +1869,8 @@ export function evaluateAllRules(
     issuer: 'CapitalOne',
     label: 'Capital One',
     status: c1Blocked ? 'blocked' : c1HighRevolvingRisk ? 'warn' : 'ok',
-    headline: c1Blocked ? (en ? '1/6 Cooldown' : '1/6 冷却') : en ? '1/6 Clear' : '1/6 通过',
+    // Real count (C1 cards opened in past 6 months / limit 1) instead of the rule name "1/6", which read like "1 of 6"
+    headline: en ? `${c1Last6m.length}/1 (6m)` : `半年 ${c1Last6m.length}/1`,
     subline: c1Blocked
       ? en
         ? `Unlocks ${c1Unlock}`

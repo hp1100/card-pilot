@@ -15,6 +15,7 @@ import {
   Pencil,
   Plus,
   RotateCcw,
+  Share2,
   Sparkles,
   Trash2,
   Upload,
@@ -81,6 +82,11 @@ import {
   getProductChangeCandidates,
 } from './utils/creditReportParser';
 import { extractTextFromPdfFile } from './utils/pdfExtractor';
+import {
+  canvasToPngBlob,
+  renderShareCardCanvas,
+  svgElementToImage,
+} from './utils/shareCard';
 
 const STORAGE_KEY = 'card_pilot_v1';
 const LANG_STORAGE_KEY = 'card_pilot_lang_v1';
@@ -182,7 +188,7 @@ const POPULAR_QUICK_PICKS: Record<
  * Bank tile headline — "metric + unit" pattern (Stripe / Vercel / Linear dashboards):
  * the number always comes FIRST so every tile's figure starts on the same left edge,
  * and any word (卡槽 / 全行 / 天 / 通过 / slots / clear) becomes ONE muted suffix unit
- * (~0.75× size, medium weight, 4px gap), e.g. "4/5 卡槽", "0/65 天", "1/6 通过".
+ * (~0.75× size, medium weight, 4px gap), e.g. "4/5 卡槽", "0/65 天", "0/1 半年".
  */
 const TILE_LABEL_TOKEN_RE = /^(?:[\u4e00-\u9fff]+|[A-Za-z]{2,}|\(\d+m\))$/;
 const TILE_LABEL_SPLIT_RE = /([\u4e00-\u9fff]+|[A-Za-z]{2,}|\(\d+m\))/;
@@ -1155,6 +1161,84 @@ export const App: React.FC = () => {
     () => computeAnnualFeeTimeline(profile.cards, evalDate, lang),
     [profile.cards, evalDate, lang]
   );
+
+  // ===== Share result image (privacy-safe summary PNG, rendered 100% on-device) =====
+  const [shareCard, setShareCard] = useState<{ url: string; blob: Blob } | null>(null);
+  const [shareCopied, setShareCopied] = useState(false);
+  const canCopyImage =
+    typeof window !== 'undefined' &&
+    typeof (window as unknown as { ClipboardItem?: unknown }).ClipboardItem !== 'undefined' &&
+    Boolean(navigator.clipboard?.write);
+
+  const handleOpenShareCard = async () => {
+    const logos: Partial<Record<IssuerId, HTMLImageElement>> = {};
+    await Promise.all(
+      evaluation.rules.map(async (r) => {
+        const svg = document.querySelector(`[data-share-logo="${r.issuer}"] svg`) as SVGElement | null;
+        if (svg) {
+          const img = await svgElementToImage(svg);
+          if (img) logos[r.issuer] = img;
+        }
+      })
+    );
+    const canvas = renderShareCardCanvas({
+      rules: evaluation.rules,
+      lang,
+      dateYmd: simDateYmd,
+      isSimDate: isTimeTravel,
+      statusText: {
+        ok: statusStyles.ok.text,
+        warn: statusStyles.warn.text,
+        blocked: statusStyles.blocked.text,
+      },
+      logos,
+    });
+    const blob = await canvasToPngBlob(canvas);
+    if (!blob) return;
+    if (shareCard) URL.revokeObjectURL(shareCard.url);
+    setShareCopied(false);
+    setShareCard({ url: URL.createObjectURL(blob), blob });
+  };
+
+  const closeShareCard = () => {
+    if (shareCard) URL.revokeObjectURL(shareCard.url);
+    setShareCard(null);
+  };
+
+  const handleCopyShareImage = async () => {
+    if (!shareCard) return;
+    try {
+      const Item = (window as unknown as { ClipboardItem: new (d: Record<string, Blob>) => ClipboardItem })
+        .ClipboardItem;
+      await navigator.clipboard.write([new Item({ 'image/png': shareCard.blob })]);
+      setShareCopied(true);
+    } catch {
+      setShareCopied(false);
+    }
+  };
+
+  const shareFileName = `card-pilot-${simDateYmd}.png`;
+  const canNativeShare =
+    typeof navigator !== 'undefined' &&
+    typeof navigator.canShare === 'function' &&
+    (() => {
+      try {
+        return navigator.canShare({ files: [new File([new Blob()], 'x.png', { type: 'image/png' })] });
+      } catch {
+        return false;
+      }
+    })();
+
+  const handleNativeShare = async () => {
+    if (!shareCard) return;
+    try {
+      await navigator.share({
+        files: [new File([shareCard.blob], shareFileName, { type: 'image/png' })],
+      });
+    } catch {
+      // user cancelled
+    }
+  };
   const realTodayFeeTimeline = useMemo(
     () => computeAnnualFeeTimeline(profile.cards, today, lang),
     [profile.cards, today, lang]
@@ -3238,6 +3322,19 @@ export const App: React.FC = () => {
                       <span className="hidden sm:inline">{en ? 'Reset' : '回今天'}</span>
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={handleOpenShareCard}
+                    aria-label={en ? 'Share result as image' : '生成分享图'}
+                    title={
+                      en
+                        ? 'Generate a privacy-safe result image (no card names / numbers) to paste into forum posts'
+                        : '生成排雷结果图（不含卡名与卡号），可直接粘贴到泥潭回帖'
+                    }
+                    className="h-7 w-7 rounded-lg border border-zinc-200/80 bg-zinc-50/70 hover:bg-zinc-100 text-zinc-600 inline-flex items-center justify-center transition-colors"
+                  >
+                    <Share2 className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
 
@@ -3485,7 +3582,9 @@ export const App: React.FC = () => {
                     >
                       <div className="flex items-center justify-between gap-1.5 mb-1.5">
                         <span className="inline-flex items-center gap-1.5 min-w-0">
-                          <IssuerMark issuer={rule.issuer} />
+                          <span data-share-logo={rule.issuer} className="inline-flex shrink-0">
+                            <IssuerMark issuer={rule.issuer} />
+                          </span>
                           <span className="text-xs font-medium text-zinc-700 truncate">
                             {rule.label}
                           </span>
@@ -4379,6 +4478,74 @@ export const App: React.FC = () => {
           )}
         </section>
       </main>
+
+      {shareCard && (
+        <div
+          className="fixed inset-0 z-50 bg-zinc-950/40 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-6"
+          onClick={closeShareCard}
+        >
+          <div
+            role="dialog"
+            aria-label={en ? 'Share result image' : '分享排雷结果图'}
+            onClick={(e) => e.stopPropagation()}
+            className="w-full sm:max-w-[640px] bg-white rounded-t-2xl sm:rounded-2xl shadow-xl border border-zinc-200/80 p-4 sm:p-5"
+          >
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-sm font-semibold text-zinc-950">
+                {en ? 'Share result image' : '分享排雷结果'}
+              </h3>
+              <button
+                type="button"
+                onClick={closeShareCard}
+                aria-label={en ? 'Close' : '关闭'}
+                className="w-8 h-8 -mr-1.5 inline-flex items-center justify-center rounded-lg text-zinc-400 hover:text-zinc-800 hover:bg-zinc-50"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <img
+              src={shareCard.url}
+              alt={en ? 'Card Pilot result summary' : 'Card Pilot 排雷结果'}
+              className="w-full rounded-lg border border-zinc-200/80"
+            />
+            <p className="mt-2.5 text-[11px] text-zinc-500 leading-relaxed">
+              {en
+                ? 'Only the 6 bank summaries are included — no card names, account numbers or open-date list. Paste it straight into a forum reply.'
+                : '只包含 6 个银行的状态汇总，不含卡名、卡号和开卡日明细，可直接粘贴到泥潭回帖。'}
+            </p>
+            <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
+              {canNativeShare && (
+                <button
+                  type="button"
+                  onClick={handleNativeShare}
+                  className="sm:hidden h-9 px-3 rounded-lg border border-zinc-200/80 text-xs font-medium text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-1.5"
+                >
+                  <Share2 className="w-3.5 h-3.5" />
+                  {en ? 'Share / Save' : '分享 / 存图'}
+                </button>
+              )}
+              <a
+                href={shareCard.url}
+                download={shareFileName}
+                className="h-9 sm:h-8 px-3 rounded-lg border border-zinc-200/80 text-xs font-medium text-zinc-700 hover:bg-zinc-50 inline-flex items-center gap-1.5"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {en ? 'Download PNG' : '下载 PNG'}
+              </a>
+              {canCopyImage && (
+                <button
+                  type="button"
+                  onClick={handleCopyShareImage}
+                  className="h-9 sm:h-8 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-medium inline-flex items-center gap-1.5"
+                >
+                  {shareCopied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {shareCopied ? (en ? 'Copied' : '已复制') : en ? 'Copy image' : '复制图片'}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
