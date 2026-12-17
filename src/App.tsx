@@ -84,6 +84,7 @@ import {
 import { extractTextFromPdfFile } from './utils/pdfExtractor';
 import {
   canvasToPngBlob,
+  getGaugeSegments,
   renderShareCardCanvas,
   svgElementToImage,
 } from './utils/shareCard';
@@ -216,6 +217,20 @@ function renderTileHeadline(text: string): React.ReactNode {
     </>
   );
 }
+
+/** Segmented quota bar: one segment per allowed card (limit 0 → single "should be empty" segment) */
+const GaugeBar: React.FC<{ used: number; limit: number; status: RuleStatus }> = ({ used, limit, status }) => {
+  const { total, filled } = getGaugeSegments(used, limit);
+  const fillCls =
+    status === 'blocked' ? 'bg-rose-500' : status === 'warn' ? 'bg-amber-500' : 'bg-zinc-800';
+  return (
+    <div className="mt-1.5 flex gap-[3px]" aria-hidden="true">
+      {Array.from({ length: total }, (_, i) => (
+        <span key={i} className={`h-1 flex-1 rounded-full ${i < filled ? fillCls : 'bg-zinc-200'}`} />
+      ))}
+    </div>
+  );
+};
 
 const PHONE_LINK_SPLIT_RE = /(\b(?:1-)?8\d{2}-\d{3}-\d{4}\b)/g;
 const PHONE_LINK_TEST_RE = /^(?:1-)?8\d{2}-\d{3}-\d{4}$/;
@@ -3586,7 +3601,16 @@ export const App: React.FC = () => {
                             <IssuerMark issuer={rule.issuer} />
                           </span>
                           <span className="text-xs font-medium text-zinc-700 truncate">
-                            {rule.label}
+                            <span className="sm:hidden">
+                              {rule.issuer === 'CapitalOne'
+                                ? 'C1'
+                                : rule.issuer === 'USBank'
+                                ? en
+                                  ? 'USB +'
+                                  : 'USB / 其他'
+                                : rule.label}
+                            </span>
+                            <span className="hidden sm:inline">{rule.label}</span>
                           </span>
                         </span>
                         <span
@@ -3596,10 +3620,29 @@ export const App: React.FC = () => {
                           {rule.badgeText ?? st.text}
                         </span>
                       </div>
-                      <div className="text-[17px] leading-snug font-semibold tracking-tight text-zinc-950 tabular-nums whitespace-nowrap truncate">
-                        {renderTileHeadline(rule.headline)}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-zinc-500 truncate tabular-nums">
+                      {rule.gauge ? (
+                        <>
+                          <div className="text-[11px] text-zinc-500 truncate">{rule.gauge.caption}</div>
+                          <div className="mt-0.5 flex items-baseline gap-1 tabular-nums">
+                            <span className="text-[19px] leading-tight font-semibold tracking-tight text-zinc-950">
+                              {rule.gauge.used}
+                            </span>
+                            <span className="text-[12px] font-medium text-zinc-500 whitespace-nowrap">
+                              / {rule.gauge.limitWord} {rule.gauge.limit}
+                            </span>
+                          </div>
+                          <GaugeBar used={rule.gauge.used} limit={rule.gauge.limit} status={rule.status} />
+                        </>
+                      ) : (
+                        <div className="text-[17px] leading-snug font-semibold tracking-tight text-zinc-950 tabular-nums whitespace-nowrap truncate">
+                          {renderTileHeadline(rule.headline)}
+                        </div>
+                      )}
+                      <div
+                        className={`${
+                          rule.gauge ? 'mt-1.5' : 'mt-0.5'
+                        } text-[11px] text-zinc-500 truncate tabular-nums`}
+                      >
                         {rule.subline}
                       </div>
                     </button>

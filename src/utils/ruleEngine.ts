@@ -1068,7 +1068,13 @@ export function evaluateAllRules(
     issuer: 'Chase',
     label: 'Chase',
     status: chaseBlocked ? 'blocked' : chaseWarn ? 'warn' : 'ok',
-    headline: `${count524} / 24`,
+    headline: en ? `${count524}/24 mo` : `${count524}/24 月`,
+    gauge: {
+      caption: en ? 'New cards 24mo (5/24)' : '近 24 月新卡（5/24）',
+      used: count524,
+      limit: 5,
+      limitWord: en ? 'cap' : '上限',
+    },
     subline:
       count524 >= 5
         ? en
@@ -1251,6 +1257,12 @@ export function evaluateAllRules(
     label: 'Amex',
     status: amexBlocked ? 'blocked' : amexWarn ? 'warn' : 'ok',
     headline: en ? `Slots ${openAmexCredit.length}/5` : `卡槽 ${openAmexCredit.length}/5`,
+    gauge: {
+      caption: en ? 'Credit card slots' : '信用卡卡槽',
+      used: openAmexCredit.length,
+      limit: 5,
+      limitWord: en ? 'cap' : '上限',
+    },
     subline:
       openAmexCredit.length >= 5
         ? openAmexTotalCharge >= 10
@@ -1552,7 +1564,13 @@ export function evaluateAllRules(
     issuer: 'Citi',
     label: 'Citi',
     status: citiBlocked ? 'blocked' : citiWarn ? 'warn' : 'ok',
-    headline: en ? `${citiLast65Dates.length} / 65d` : `${citiLast65Dates.length}/65天`,
+    headline: en ? `${citiLast65Dates.length}/65 days` : `${citiLast65Dates.length}/65天`,
+    gauge: {
+      caption: en ? 'Citi new 65d (2/65)' : '近 65 天 Citi 新卡（2/65）',
+      used: citiLast65Dates.length,
+      limit: 2,
+      limitWord: en ? 'cap' : '上限',
+    },
     subline: citiBlocked
       ? en
         ? '1/8 or 2/65 cooldown'
@@ -1771,6 +1789,14 @@ export function evaluateAllRules(
     headline: en
       ? `${allPersonal12m}/${boa12Limit} (12m)`
       : `全行 ${allPersonal12m}/${boa12Limit}`,
+    gauge: {
+      caption: en
+        ? `All banks 12mo (${boa12Limit}/12)`
+        : `近 12 月全行新卡（${boa12Limit}/12）`,
+      used: allPersonal12m,
+      limit: boa12Limit,
+      limitWord: en ? 'cap' : '上限',
+    },
     subline:
       allPersonal12m >= boa12Limit
         ? en
@@ -1782,7 +1808,7 @@ export function evaluateAllRules(
           : `触及个人 2/3/4 (${boa2m}/${boa12m}/${boa24m})`
         : boaNeedsHeavyBricks
         ? en
-          ? `Needs PR deposits · ${openBoaPersonal.length} open`
+          ? `Needs PR · ${openBoaPersonal.length} open`
           : `需厚砖/PR 加持 · 在用 ${openBoaPersonal.length} 卡`
         : en
         ? `2/3/4 clear: ${boa2m}/${boa12m}/${boa24m}`
@@ -1870,18 +1896,24 @@ export function evaluateAllRules(
     label: 'Capital One',
     status: c1Blocked ? 'blocked' : c1HighRevolvingRisk ? 'warn' : 'ok',
     // Same notation as Chase "x/24" & Citi "x/65天": C1 cards opened in the past 6 months (1/6 rule)
-    headline: `${c1Last6m.length}/6`,
+    headline: en ? `${c1Last6m.length}/6 mo` : `${c1Last6m.length}/6 月`,
+    gauge: {
+      caption: en ? 'C1 new 6mo (1/6)' : '近 6 月 C1 新卡（1/6）',
+      used: c1Last6m.length,
+      limit: 1,
+      limitWord: en ? 'cap' : '上限',
+    },
     subline: c1Blocked
       ? en
-        ? `1/6 cooldown · unlocks ${c1Unlock}`
-        : `1/6 冷却 · ${c1Unlock} 解锁`
+        ? `Unlocks ${c1Unlock}`
+        : `${c1Unlock} 解锁`
       : c1HighRevolvingRisk
       ? en
-        ? `1/6 clear · ${totalOpenPersonal} open · Pre-approval`
-        : `1/6 通过 · 在用 ${totalOpenPersonal} 卡 · 严查预批`
+        ? `${totalOpenPersonal} open · Pre-approval`
+        : `在用 ${totalOpenPersonal} 卡 · 先跑预批`
       : en
-      ? '1/6 clear · no C1 in past 6m'
-      : '1/6 通过 · 半年内无 C1 新卡',
+      ? 'No C1 card in past 6m'
+      : '半年内无 C1 新卡',
     metrics: c1Metrics,
     alerts: c1Alerts,
     details: c1Details,
@@ -2063,6 +2095,12 @@ export function evaluateAllRules(
     label: en ? 'U.S. Bank +' : 'U.S. Bank / 其他',
     status: usbStatus,
     headline: `${allPersonal6m}/6 · ${allPersonal12m}/12`,
+    gauge: {
+      caption: en ? 'All banks 6mo (0/6)' : '近 6 月全行新卡（0/6）',
+      used: allPersonal6m,
+      limit: 0,
+      limitWord: en ? 'ideal' : '建议',
+    },
     subline:
       wfPersonal6m.length >= 1
         ? en
@@ -2103,6 +2141,7 @@ export function evaluateAllRules(
         status: 'blocked',
         badgeText: en ? 'Shutdown' : '封禁',
         headline: metaCopy.tileHeadline,
+        gauge: undefined,
         subline: metaCopy.tileSubline,
         alerts: [{ level: 'blocked', text: conciseAlertMsg }],
         details: [fullMsg],

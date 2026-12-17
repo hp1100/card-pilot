@@ -126,6 +126,15 @@ export interface IssuerRuleMetric {
   isHpMetric?: boolean;
 }
 
+export interface IssuerRuleGauge {
+  /** What is being counted, incl. rule name, e.g. "近 24 月新卡（5/24）" */
+  caption: string;
+  used: number;
+  limit: number;
+  /** Word before the limit, e.g. "上限" / "建议" / "cap" / "ideal" */
+  limitWord: string;
+}
+
 export interface IssuerRuleSummary {
   issuer: IssuerId;
   label: string;
@@ -133,6 +142,8 @@ export interface IssuerRuleSummary {
   /** Optional custom status pill text (e.g. '小黑屋' / 'Shutdown') */
   badgeText?: string;
   headline: string;
+  /** Tile gauge "used / limit" with segmented bar (omitted during shutdown phrases) */
+  gauge?: IssuerRuleGauge;
   subline: string;
   metrics: IssuerRuleMetric[];
   alerts: { level: RuleStatus; text: string }[];

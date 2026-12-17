@@ -48,6 +48,13 @@ export function splitMetricUnit(text: string): { metric: string; unit: string; p
   };
 }
 
+/** Segmented quota bar: one segment per allowed card (limit 0 → single "should be empty" segment) */
+export function getGaugeSegments(used: number, limit: number): { total: number; filled: number } {
+  const total = Math.min(Math.max(limit, 1), 10);
+  const filled = limit <= 0 ? (used > 0 ? 1 : 0) : Math.min(used, total);
+  return { total, filled };
+}
+
 function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
   ctx.beginPath();
   ctx.moveTo(x + r, y);
@@ -98,7 +105,7 @@ export function renderShareCardCanvas(input: ShareCardInput): HTMLCanvasElement 
   const PAD = 28;
   const GAP = 12;
   const COLS = 3;
-  const TILE_H = 106;
+  const TILE_H = 126;
   const rows = Math.ceil(rules.length / COLS);
   const HEADER_H = 52;
   const FOOTER_H = 34;
@@ -187,9 +194,44 @@ export function renderShareCardCanvas(input: ShareCardInput): HTMLCanvasElement 
     ctx.fillStyle = '#3F3F46';
     ctx.fillText(fitText(ctx, rule.label, pillX - labelX - 6), labelX, y + 27);
 
+    // Body: gauge (caption · used / cap · segmented bar) or plain headline (e.g. shutdown phrase)
+    const g = rule.gauge;
+    if (g) {
+      ctx.font = `400 12px ${FONT_STACK}`;
+      ctx.fillStyle = '#71717A';
+      ctx.fillText(fitText(ctx, g.caption, tileW - 28), innerX, y + 52);
+
+      const numY = y + 78;
+      ctx.font = `600 22px ${FONT_STACK}`;
+      ctx.fillStyle = '#09090B';
+      const usedStr = String(g.used);
+      ctx.fillText(usedStr, innerX, numY);
+      const uW = ctx.measureText(usedStr).width;
+      ctx.font = `500 14px ${FONT_STACK}`;
+      ctx.fillStyle = '#71717A';
+      ctx.fillText(`/ ${g.limitWord} ${g.limit}`, innerX + uW + 6, numY);
+
+      const { total, filled } = getGaugeSegments(g.used, g.limit);
+      const barY = y + 88;
+      const barW = tileW - 28;
+      const segGap = 3;
+      const segW = (barW - segGap * (total - 1)) / total;
+      const fill = rule.status === 'blocked' ? '#F43F5E' : rule.status === 'warn' ? '#F59E0B' : '#27272A';
+      for (let s = 0; s < total; s++) {
+        roundRect(ctx, innerX + s * (segW + segGap), barY, segW, 4, 2);
+        ctx.fillStyle = s < filled ? fill : '#E4E4E7';
+        ctx.fill();
+      }
+
+      ctx.font = `400 12px ${FONT_STACK}`;
+      ctx.fillStyle = '#71717A';
+      ctx.fillText(fitText(ctx, rule.subline, tileW - 28), innerX, y + 112);
+      return;
+    }
+
     // Headline: metric + unit
     const { metric, unit, plain } = splitMetricUnit(rule.headline);
-    const baseY = y + 64;
+    const baseY = y + 72;
     ctx.fillStyle = '#09090B';
     if (plain) {
       ctx.font = `600 18px ${FONT_STACK}`;
@@ -208,7 +250,7 @@ export function renderShareCardCanvas(input: ShareCardInput): HTMLCanvasElement 
     // Subline
     ctx.font = `400 12px ${FONT_STACK}`;
     ctx.fillStyle = '#71717A';
-    ctx.fillText(fitText(ctx, rule.subline, tileW - 28), innerX, y + 88);
+    ctx.fillText(fitText(ctx, rule.subline, tileW - 28), innerX, y + 100);
   });
 
   // Footer
