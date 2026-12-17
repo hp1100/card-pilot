@@ -7,6 +7,7 @@ import type {
   CatalogCard,
   HardPullRecord,
   IssuerId,
+  IssuerShutdownRecord,
   Language,
   ProfileData,
   UserCard,
@@ -697,6 +698,27 @@ interface RawTradelineBlock {
   sectionHint: 'account' | 'non_card' | 'closed_section';
 }
 
+function detectClosedByGrantor(lines: string[]): boolean {
+  const GRANTOR_CLOSE_INLINE_RE =
+    /\b(?:account\s+)?(?:closed|cancel+ed|revoked|terminated)\s+(?:at\s+(?:credit\s+)?grantor\S{0,4}\s+request|by\s+(?:credit\s+)?grantor|by\s+creditor)\b|\bcredit\s+grantor\s+closed\b/i;
+
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i].replace(/[><]/g, ' ').trim();
+    if (GRANTOR_CLOSE_INLINE_RE.test(l)) return true;
+
+    // Multi-column PDF line wrap (e.g. "Status:Closed, Account Closed By" ... "$6,134" ... "Grantor")
+    if (/\b(?:account\s+)?(?:closed|cancel+ed)\s+(?:by|at)\s*(?:credit)?\s*$/i.test(l)) {
+      for (let k = i + 1; k <= Math.min(lines.length - 1, i + 4); k++) {
+        const look = lines[k].replace(/[><]/g, ' ').trim();
+        if (/^(?:credit\s+)?grantor(?:['’`]?s?\s+request)?\b/i.test(look)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
 function parseRepoTokens(line: string): ('EX' | 'EQ' | 'TU')[] {
   const m = line.trim().match(/^(?:XP|EX|TU|EF|EQ)(?:\/(?:XP|EX|TU|EF|EQ)){0,2}$/i);
   if (!m) return [];
@@ -1188,7 +1210,8 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
     let openedDate: string | null = null;
     let closedDate: string | undefined;
     let statusUpdatedDate: string | null = null;
-    let isClosed = blk.sectionHint === 'closed_section';
+    const isClosedByGrantor = detectClosedByGrantor(blk.lines);
+    let isClosed = blk.sectionHint === 'closed_section' || isClosedByGrantor;
     let isAu = false;
     let maskedAcct = blk.inlineMaskedAcct;
     const fieldTypeTokens: string[] = [];
@@ -1218,6 +1241,10 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
         else if (/^(?:inst|install|edu|educ)$/i.test(l)) fieldTypeTokens.push('Installment');
         if (/^a\s*\/\s*[bcj]$/i.test(l)) isAu = true;
         if (/^paid\s*:\s*dla$/i.test(l)) isClosed = true;
+        if (!statusUpdatedDate) {
+          const histM = l.match(/^history\s*:\s*(\d{1,2}\/\d{2,4})\b/i);
+          if (histM) statusUpdatedDate = parseFlexibleDate(histM[1], true);
+        }
       }
 
       // Date Opened (field-bound; never steals a date from another field header!)
@@ -1451,6 +1478,7 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
           downgradeTo: specificCatalog.downgradeTo,
           closed: isClosed,
           ...(closedDate ? { closedDate } : {}),
+          ...(isClosedByGrantor ? { closedByGrantor: true } : {}),
         },
       });
       continue;
@@ -1474,6 +1502,7 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
           downgradeTo: '查看同系列无年费转卡选项',
           closed: isClosed,
           ...(closedDate ? { closedDate } : {}),
+          ...(isClosedByGrantor ? { closedByGrantor: true } : {}),
         },
       });
       continue;
@@ -1516,6 +1545,7 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
         downgradeTo: '选定具体卡种后自动匹配免年费降级路径',
         closed: isClosed,
         ...(closedDate ? { closedDate } : {}),
+        ...(isClosedByGrantor ? { closedByGrantor: true } : {}),
         unidentified: true,
       },
     });
@@ -1578,6 +1608,9 @@ export function parseCreditReportText(rawText: string): CreditReportParseResult 
       }
       existing.closed = Boolean(existing.closed || entry.card.closed);
       existing.closedDate = existing.closedDate ?? entry.card.closedDate;
+      if (entry.card.closedByGrantor) {
+        existing.closedByGrantor = true;
+      }
       if (existing.unidentified) {
         unidentifiedCount = Math.max(0, unidentifiedCount - 1);
       }
@@ -1975,12 +2008,13 @@ export function upgradeUnidentifiedCard(card: UserCard, catalog: CatalogCard): U
 }
 
 // ================= COMPACT CROSS-DEVICE / WEBVIEW SYNC CODE (CP1:...) =================
-// Flag bitmask: 1=closed, 2=business, 4=au, 8=reportsToPersonal, 16=unidentified, 32=amexCharge
+// Flag bitmask: 1=closed, 2=business, 4=au, 8=reportsToPersonal, 16=unidentified, 32=amexCharge, 64=closedByGrantor
 type CompactCatalogTuple = [1, string, string, number, number?, string?];
 type CompactCustomTuple = [0, string, IssuerId, string, number, number, string?];
 type CompactCardTuple = CompactCatalogTuple | CompactCustomTuple;
 
 type CompactHpTuple = [string, Bureau, (IssuerId | '')?, (0 | 1)?, string?];
+type CompactShutdownTuple = [0 | 1, string?];
 
 interface CompactProfile {
   s: string; // state
@@ -1990,6 +2024,7 @@ interface CompactProfile {
   t?: number; // optional manualHpTotal6m
   m?: Partial<Record<Bureau, number>>; // optional manualHp6m
   h?: CompactHpTuple[]; // optional hardPulls
+  x?: Partial<Record<IssuerId, CompactShutdownTuple>>; // optional shutdowns
 }
 
 interface CompactSyncPayload {
@@ -2005,7 +2040,8 @@ function packCard(card: UserCard): CompactCardTuple {
     (card.kind === 'au' ? 4 : 0) |
     (card.reportsToPersonal ? 8 : 0) |
     (card.unidentified ? 16 : 0) |
-    (card.amexSlot === 'charge' ? 32 : 0);
+    (card.amexSlot === 'charge' ? 32 : 0) |
+    (card.closedByGrantor ? 64 : 0);
 
   if (card.catalogId && !card.unidentified) {
     const cat = CARD_CATALOG.find((c) => c.id === card.catalogId);
@@ -2048,6 +2084,7 @@ function unpackCard(t: CompactCardTuple): UserCard | null {
       downgradeTo: cat.downgradeTo,
       closed: Boolean(flags & 1),
       ...(closedDate ? { closedDate } : {}),
+      ...(flags & 64 ? { closedByGrantor: true } : {}),
     };
   }
 
@@ -2072,6 +2109,7 @@ function unpackCard(t: CompactCardTuple): UserCard | null {
     downgradeTo: cat?.downgradeTo ?? '查看同系列无年费转卡选项',
     closed: Boolean(flags & 1),
     ...(closedDate ? { closedDate } : {}),
+    ...(flags & 64 ? { closedByGrantor: true } : {}),
     ...(unidentified ? { unidentified: true } : {}),
   };
 }
@@ -2104,6 +2142,14 @@ function packProfile(p: ProfileData): CompactProfile {
       if (hp.issuer) return [hp.date, hp.bureau, hp.issuer];
       return [hp.date, hp.bureau];
     });
+  }
+  if (p.shutdowns && Object.keys(p.shutdowns).length > 0) {
+    const cleanX: Partial<Record<IssuerId, CompactShutdownTuple>> = {};
+    for (const [k, rec] of Object.entries(p.shutdowns)) {
+      if (!rec || typeof rec.active !== 'boolean') continue;
+      cleanX[k as IssuerId] = rec.date ? [rec.active ? 1 : 0, rec.date] : [rec.active ? 1 : 0];
+    }
+    if (Object.keys(cleanX).length > 0) out.x = cleanX;
   }
   return out;
 }
@@ -2144,6 +2190,18 @@ function unpackProfile(cp: CompactProfile): ProfileData | null {
     }
     if (list.length > 0) hardPulls = list;
   }
+  let shutdowns: Partial<Record<IssuerId, IssuerShutdownRecord>> | undefined;
+  if (cp.x && typeof cp.x === 'object') {
+    const cleanX: Partial<Record<IssuerId, IssuerShutdownRecord>> = {};
+    for (const [k, tup] of Object.entries(cp.x)) {
+      if (!Array.isArray(tup) || (tup[0] !== 0 && tup[0] !== 1)) continue;
+      cleanX[k as IssuerId] = {
+        active: tup[0] === 1,
+        ...(typeof tup[1] === 'string' && tup[1] ? { date: tup[1] } : {}),
+      };
+    }
+    if (Object.keys(cleanX).length > 0) shutdowns = cleanX;
+  }
   return {
     state: typeof cp.s === 'string' && cp.s.length === 2 ? cp.s : 'CA',
     hasBoaRelationship: Boolean(cp.b),
@@ -2152,6 +2210,7 @@ function unpackProfile(cp: CompactProfile): ProfileData | null {
     ...(manualHpTotal6m !== undefined ? { manualHpTotal6m } : {}),
     ...(manualHp6m ? { manualHp6m } : {}),
     ...(hardPulls ? { hardPulls } : {}),
+    ...(shutdowns ? { shutdowns } : {}),
   };
 }
 
@@ -2254,12 +2313,27 @@ export function decodeSyncCode(rawCode: string): AppStorage | null {
 export function formatReportImportSummary(
   res: CreditReportParseResult,
   lang: Language,
-  importedHpCount = 0
+  importedHpCount = 0,
+  finalWalletCards?: UserCard[]
 ): string {
   const en = lang === 'en';
   const closedCount = res.cards.filter((c) => c.closed).length;
   const auCount = res.cards.filter((c) => c.kind === 'au').length;
   const skippedTotal = res.skippedNonCardCount + (importedHpCount > 0 ? 0 : res.skippedInquiryCount);
+
+  const checkCards = finalWalletCards ?? res.cards;
+  const autoShutdownHits: { issuer: IssuerId; count: number }[] = [];
+  const seenIss = new Set<IssuerId>();
+  for (const c of res.cards) {
+    if (c.issuer === 'Other' || seenIss.has(c.issuer)) continue;
+    seenIss.add(c.issuer);
+    const issPrimary = checkCards.filter((x) => x.issuer === c.issuer && x.kind !== 'au');
+    const openCnt = issPrimary.filter((x) => !x.closed).length;
+    const grantorCnt = issPrimary.filter((x) => x.closed && x.closedByGrantor).length;
+    if (openCnt === 0 && grantorCnt >= 2) {
+      autoShutdownHits.push({ issuer: c.issuer, count: grantorCnt });
+    }
+  }
 
   if (en) {
     const parts: string[] = [`Imported ${res.cards.length} credit card${res.cards.length === 1 ? '' : 's'}`];
@@ -2269,6 +2343,12 @@ export function formatReportImportSummary(
     if (sub.length > 0) parts[0] += ` (${sub.join(', ')})`;
     if (importedHpCount > 0) {
       parts.push(`synced ${importedHpCount} Hard Pull${importedHpCount === 1 ? '' : 's'}`);
+    }
+    if (autoShutdownHits.length > 0) {
+      const sdLabels = autoShutdownHits
+        .map((h) => `${getIssuerLabel(h.issuer, 'en')} (${h.count} grantor-closed)`)
+        .join(', ');
+      parts.push(`auto-flagged Shutdown blacklist for ${sdLabels}`);
     }
     if (skippedTotal > 0) {
       parts.push(
@@ -2290,6 +2370,12 @@ export function formatReportImportSummary(
   if (sub.length > 0) parts[0] += `（含 ${sub.join('、')}）`;
   if (importedHpCount > 0) {
     parts.push(`同步带入 ${importedHpCount} 条 Hard Pull`);
+  }
+  if (autoShutdownHits.length > 0) {
+    const sdLabels = autoShutdownHits
+      .map((h) => `${getIssuerLabel(h.issuer, 'zh')} (${h.count} 张银行主动关户)`)
+      .join('、');
+    parts.push(`自动识别 ${sdLabels} 标为杀全家`);
   }
   if (skippedTotal > 0) {
     parts.push(`已自动过滤 ${skippedTotal} 项${importedHpCount > 0 ? '车贷/房贷' : '车贷/房贷/HP'}`);

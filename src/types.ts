@@ -70,8 +70,17 @@ export interface UserCard {
   downgradeTo: string;
   closed?: boolean;
   closedDate?: string; // YYYY-MM-DD
+  /** True when credit report indicates lender-initiated closure (e.g. "Account closed at credit grantor's request") */
+  closedByGrantor?: boolean;
   /** True when imported from a credit report furnisher code (e.g. JPMCB CARD / AMEX) without exact product name */
   unidentified?: boolean;
+}
+
+export interface IssuerShutdownRecord {
+  /** True when issuer is marked in shutdown/blacklist; false when user explicitly dismisses an auto-detected report shutdown */
+  active: boolean;
+  /** Optional shutdown date YYYY-MM-DD (used to count the 7-year observation window) */
+  date?: string;
 }
 
 export interface HardPullRecord {
@@ -97,6 +106,8 @@ export interface ProfileData {
   manualHp6m?: Partial<Record<Bureau, number>>;
   /** Optional dated Hard Pull / unapproved Application records (auto-ages with Simulation Date & feeds Citi 1/8 · 2/65) */
   hardPulls?: HardPullRecord[];
+  /** Optional per-issuer shutdown ("杀全家" / 小黑屋) manual toggles, dates, or auto-detection dismissals */
+  shutdowns?: Partial<Record<IssuerId, IssuerShutdownRecord>>;
 }
 
 export interface AppStorage {
@@ -119,6 +130,8 @@ export interface IssuerRuleSummary {
   issuer: IssuerId;
   label: string;
   status: RuleStatus;
+  /** Optional custom status pill text (e.g. '小黑屋' / 'Shutdown') */
+  badgeText?: string;
   headline: string;
   subline: string;
   metrics: IssuerRuleMetric[];

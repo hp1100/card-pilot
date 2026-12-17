@@ -38,6 +38,11 @@ export function addDays(date: Date, days: number): Date {
   return next;
 }
 
+export function addYearsYmd(ymd: string, years: number): string {
+  const d = parseLocalDate(ymd);
+  return formatYmd(new Date(d.getFullYear() + years, d.getMonth(), d.getDate()));
+}
+
 export function diffDays(from: Date, to: Date): number {
   const msPerDay = 24 * 60 * 60 * 1000;
   const a = Date.UTC(from.getFullYear(), from.getMonth(), from.getDate());
@@ -188,6 +193,361 @@ export function mergeImportedHardPulls(
     }
   }
   return base.sort((a, b) => b.date.localeCompare(a.date));
+}
+
+export type ShutdownPolicyKind = 'chase_7y' | 'boa_99y' | 'indefinite';
+
+export function getIssuerShutdownPolicy(issuer: IssuerId): ShutdownPolicyKind {
+  if (issuer === 'Chase') return 'chase_7y';
+  if (issuer === 'BoA') return 'boa_99y';
+  return 'indefinite';
+}
+
+export interface EffectiveIssuerShutdown {
+  issuer: IssuerId;
+  policy: ShutdownPolicyKind;
+  source: 'manual' | 'auto';
+  shutdownDate?: string;
+  /** Populated ONLY for Chase (~7-year observation rule); BoA (99y) & Amex/Citi/C1/USB have no fixed release timer */
+  sevenYearDate?: string;
+  phase: 'active_ban' | 'chase_past_7y';
+  grantorClosedCount: number;
+}
+
+export interface SingleGrantorClosedHint {
+  issuer: IssuerId;
+  closedDate?: string;
+}
+
+export const SHUTDOWN_TRACKED_ISSUERS: IssuerId[] = [
+  'Chase',
+  'Amex',
+  'Citi',
+  'BoA',
+  'CapitalOne',
+  'USBank',
+  'Barclays',
+  'WellsFargo',
+  'Bilt',
+  'Discover',
+];
+
+export function resolveIssuerShutdowns(
+  profile: ProfileData,
+  today = new Date()
+): {
+  active: Partial<Record<IssuerId, EffectiveIssuerShutdown>>;
+  singleHints: Partial<Record<IssuerId, SingleGrantorClosedHint>>;
+} {
+  const active: Partial<Record<IssuerId, EffectiveIssuerShutdown>> = {};
+  const singleHints: Partial<Record<IssuerId, SingleGrantorClosedHint>> = {};
+
+  for (const iss of SHUTDOWN_TRACKED_ISSUERS) {
+    const policy = getIssuerShutdownPolicy(iss);
+    const issPrimary = profile.cards.filter(
+      (c) => c.issuer === iss && c.kind !== 'au' && isCardOpenedBy(c, today)
+    );
+    const openCount = issPrimary.filter((c) => isCardOpenAt(c, today)).length;
+    const grantorClosed = issPrimary.filter(
+      (c) => !isCardOpenAt(c, today) && Boolean(c.closedByGrantor)
+    );
+    const validClosedDates = grantorClosed
+      .map((c) => c.closedDate)
+      .filter((dt): dt is string => Boolean(dt) && diffDays(parseLocalDate(dt!), today) >= 0)
+      .sort();
+    const latestGrantorDate =
+      validClosedDates.length > 0 ? validClosedDates[validClosedDates.length - 1] : undefined;
+
+    const override = profile.shutdowns?.[iss];
+    if (override && override.active === false) {
+      // User explicitly dismissed auto-detected shutdown (e.g. inactivity closures)
+      continue;
+    }
+
+    if (override && override.active === true) {
+      const rawDate = override.date || latestGrantorDate;
+      if (rawDate && diffDays(parseLocalDate(rawDate), today) < 0) {
+        // Time-traveled before shutdown occurred
+        continue;
+      }
+      const sevenYearDate =
+        policy === 'chase_7y' && rawDate ? addYearsYmd(rawDate, 7) : undefined;
+      const phase: 'active_ban' | 'chase_past_7y' =
+        sevenYearDate && diffDays(parseLocalDate(sevenYearDate), today) >= 0
+          ? 'chase_past_7y'
+          : 'active_ban';
+      active[iss] = {
+        issuer: iss,
+        policy,
+        source: 'manual',
+        ...(rawDate ? { shutdownDate: rawDate } : {}),
+        ...(sevenYearDate ? { sevenYearDate } : {}),
+        phase,
+        grantorClosedCount: grantorClosed.length,
+      };
+      continue;
+    }
+
+    // Automatic credit-report shutdown detection:
+    // Requires 0 active open primary cards at this issuer AND >= 2 grantor-closed cards
+    // (avoids false positives when a single sock-drawered card was closed for inactivity).
+    if (openCount === 0 && grantorClosed.length >= 2) {
+      const sevenYearDate =
+        policy === 'chase_7y' && latestGrantorDate
+          ? addYearsYmd(latestGrantorDate, 7)
+          : undefined;
+      const phase: 'active_ban' | 'chase_past_7y' =
+        sevenYearDate && diffDays(parseLocalDate(sevenYearDate), today) >= 0
+          ? 'chase_past_7y'
+          : 'active_ban';
+      active[iss] = {
+        issuer: iss,
+        policy,
+        source: 'auto',
+        ...(latestGrantorDate ? { shutdownDate: latestGrantorDate } : {}),
+        ...(sevenYearDate ? { sevenYearDate } : {}),
+        phase,
+        grantorClosedCount: grantorClosed.length,
+      };
+    } else if (openCount === 0 && grantorClosed.length === 1) {
+      singleHints[iss] = {
+        issuer: iss,
+        ...(latestGrantorDate ? { closedDate: latestGrantorDate } : {}),
+      };
+    }
+  }
+
+  return { active, singleHints };
+}
+
+export function getIssuerShutdownMetaCopy(
+  sd: EffectiveIssuerShutdown,
+  lang: Language = 'zh',
+  count524 = 0
+): {
+  tileHeadline: string;
+  tileSubline: string;
+  drawerHint: string;
+  stripSuffix: string;
+} {
+  const en = lang === 'en';
+  switch (sd.issuer) {
+    case 'Chase':
+      return {
+        tileHeadline: en ? '~7y Cooldown' : '7年观察期',
+        tileSubline: sd.sevenYearDate
+          ? en
+            ? `Mark ${sd.sevenYearDate} · ${count524}/24`
+            : `观察线 ${sd.sevenYearDate} · ${count524}/24`
+          : en
+          ? `Set date · ${count524}/24`
+          : `填被杀日算日期 · ${count524}/24`,
+        drawerHint: sd.sevenYearDate
+          ? en
+            ? `→ ~7y mark ${sd.sevenYearDate}`
+            : `→ 约7年观察线 ${sd.sevenYearDate}`
+          : en
+          ? '(optional date to estimate ~7y mark)'
+          : '（填被杀日可推算 ~7 年观察线）',
+        stripSuffix: sd.sevenYearDate
+          ? en
+            ? ` · ~7y mark ${sd.sevenYearDate}`
+            : ` · 7年观察线 ${sd.sevenYearDate}`
+          : en
+          ? ' · ~7y cooldown'
+          : ' · 约7年观察期',
+      };
+    case 'BoA':
+      return {
+        tileHeadline: en ? '99-Yr Blacklist' : '99年黑名单',
+        tileSubline: en ? 'De facto permanent ban' : '实质终身限制 · 极难重开',
+        drawerHint: en
+          ? '→ 99-yr blacklist (de facto permanent)'
+          : '→ 99年黑名单（实质终身封禁）',
+        stripSuffix: sd.shutdownDate
+          ? en
+            ? ` · ${sd.shutdownDate} · 99y ban`
+            : ` · 关户 ${sd.shutdownDate} · 99年黑名单`
+          : en
+          ? ' · 99-yr permanent ban'
+          : ' · 99年终身黑名单',
+      };
+    case 'Amex':
+      return {
+        tileHeadline: en ? 'No Fixed Term' : '期限不定',
+        tileSubline: en ? 'Public blocked · Rare NLL DPs' : '公网常秒拒 · 仅 NLL 偶有 DP',
+        drawerHint: en
+          ? '→ No fixed term (public blocked · rare NLL DPs)'
+          : '→ 无固定年限（公网常拒 · 仅 NLL 偶有 DP）',
+        stripSuffix: sd.shutdownDate
+          ? en
+            ? ` · ${sd.shutdownDate} · No fixed term`
+            : ` · 关户 ${sd.shutdownDate} · 期限不定`
+          : en
+          ? ' · No fixed expiration'
+          : ' · 期限不定',
+      };
+    case 'Citi':
+      return {
+        tileHeadline: en ? 'Permanent Ban' : '永久黑名单',
+        tileSubline: en ? 'No set timer · Save your HP' : '无固定解封期 · 盲申白送 HP',
+        drawerHint: en
+          ? '→ De facto permanent internal ban'
+          : '→ 默认永久黑名单（无固定解封年限）',
+        stripSuffix: sd.shutdownDate
+          ? en
+            ? ` · ${sd.shutdownDate} · Permanent ban`
+            : ` · 关户 ${sd.shutdownDate} · 默认永久黑名单`
+          : en
+          ? ' · De facto permanent'
+          : ' · 默认永久黑名单',
+      };
+    case 'CapitalOne':
+    case 'Discover':
+      return {
+        tileHeadline: en ? 'No Fixed Term' : '期限不定',
+        tileSubline: en ? 'Test via Pre-approval only' : '仅用官网 Pre-approval 试探',
+        drawerHint: en
+          ? '→ No fixed term (test via soft-pull Pre-approval)'
+          : '→ 无固定年限（仅用官网 Pre-approval 零成本试探）',
+        stripSuffix: sd.shutdownDate
+          ? en
+            ? ` · ${sd.shutdownDate} · Test Pre-approval`
+            : ` · 关户 ${sd.shutdownDate} · 期限不定`
+          : en
+          ? ' · No fixed expiration'
+          : ' · 期限不定',
+      };
+    case 'USBank':
+      return {
+        tileHeadline: en ? 'Long-Term Ban' : '长期黑名单',
+        tileSubline: en ? 'Strict compliance blacklist' : '反洗钱与合规风控极严',
+        drawerHint: en
+          ? '→ Long-term / permanent compliance ban'
+          : '→ 长期/永久内部黑名单（无固定年限）',
+        stripSuffix: sd.shutdownDate
+          ? en
+            ? ` · ${sd.shutdownDate} · Long-term ban`
+            : ` · 关户 ${sd.shutdownDate} · 长期/永久黑名单`
+          : en
+          ? ' · Long-term / permanent ban'
+          : ' · 长期/永久黑名单',
+      };
+    default:
+      return {
+        tileHeadline: en ? 'Long-Term Ban' : '长期黑名单',
+        tileSubline: en ? 'No fixed release timeline' : '内部无固定解封年限',
+        drawerHint: en
+          ? '→ Long-term / indefinite internal ban'
+          : '→ 长期内部黑名单（无固定解封年限）',
+        stripSuffix: sd.shutdownDate
+          ? en
+            ? ` · ${sd.shutdownDate} · Indefinite`
+            : ` · 关户 ${sd.shutdownDate} · 期限不定`
+          : en
+          ? ' · Indefinite ban'
+          : ' · 期限不定',
+      };
+  }
+}
+
+export function buildIssuerShutdownMessage(
+  sd: EffectiveIssuerShutdown,
+  lang: Language = 'zh',
+  conciseBodyOnly = false
+): string {
+  const en = lang === 'en';
+  const issuerName = getIssuerLabel(sd.issuer, lang);
+
+  if (sd.phase === 'chase_past_7y' && sd.shutdownDate && sd.sevenYearDate) {
+    return conciseBodyOnly
+      ? en
+        ? 'Past ~7-year mark: Credit-card reincarnation DPs exist (transfer UR out promptly), though AML/SAR internal bans can persist — still avoid Chase Checking'
+        : '已满 7 年观察期：泥潭有信用卡“重生”下卡 DP（建议拿完奖励尽早转走 UR），但涉 AML/SAR 内部档案仍可能留存，仍切忌碰 Chase Checking'
+      : en
+      ? `Past ~7-year mark (${sd.sevenYearDate}) since ${sd.shutdownDate} Chase shutdown: Credit-card reincarnation DPs exist, though AML/SAR internal bans can persist (still avoid opening Chase Checking)`
+      : `距 ${sd.shutdownDate} Chase 关户已满 7 年观察线（${sd.sevenYearDate}）：泥潭有信用卡“重生”下卡 DP（建议拿完奖励尽早转走 UR），但涉 AML/SAR 内部档案仍可能留存，仍切忌开 Chase Checking`;
+  }
+
+  const bodyByIssuer = (): string => {
+    switch (sd.issuer) {
+      case 'Chase':
+        return en
+          ? 'Chase typically enforces a ~7-year cooldown — earlier apps face near-certain denial or retroactive re-closure; avoid opening Chase Checking'
+          : 'Chase 常见约 7 年观察期：期满前网申极易因 Prior relationship 秒拒或下卡数月内二次被杀；切忌再开 Chase Checking 试水';
+      case 'BoA':
+        return en
+          ? 'BoA shutdowns carry a notorious "99-year" (de facto permanent) blacklist — apps 10+ yrs later are still routinely denied by Account Closure Team (note: simple fraud locks can be cleared in-branch)'
+          : 'BoA 杀全家俗称“99 年黑名单”（实质终身封禁，泥潭十余年后重申仍普遍被 Account Closure Team 秒拒；注：若仅属网银风控锁号可带 ID 去 Branch 解锁）';
+      case 'Amex':
+        return en
+          ? 'Amex blacklists have no fixed expiration: unpaid balances are lifetime; risk shutdowns auto-deny on public links, with only mild cases occasionally bypassing later via co-brand/Biz NLL links'
+          : 'Amex 黑名单无固定年限：欠款未清属终身；风控被杀公网链接长期秒拒或弹窗，泥潭仅部分轻度案例在半年至数年后靠联名/商卡 NLL 链接破局（重度风控连 NLL 亦锁）';
+      case 'Citi':
+        return en
+          ? 'Citi shutdowns (4506-C, GC abuse, AML) default to a permanent internal ban with no set release timer (only rare 5–7y+ outlier DPs) — blind apps almost always waste a Hard Pull'
+          : 'Citi 杀全家（如 4506-C / 高危刷 GC / AML）默认记入永久内部黑名单，无固定解封年限（仅极个别 5–7 年+ 漏网 DP），盲目重申极易白送 HP';
+      case 'CapitalOne':
+        return en
+          ? 'C1 blacklists have no fixed term and 0 Recon override (charge-offs are lifetime; some non-loss closures clear after 5y+): never blind-apply and burn 3 HPs — test solely via soft-pull Pre-approval'
+          : 'C1 黑名单无固定年限且 0 人工权限（坏账近乎终身，无损关户部分 5 年+ 松动）：切勿盲冲白送三局 HP，唯一试探方式是跑官网 Soft Pull Pre-approval';
+      case 'Discover':
+        return en
+          ? 'Discover shutdowns have no fixed release timeline (note potential cross-referencing post-Capital One merger); test only via soft-pull Pre-approval'
+          : 'Discover 关户无固定解封年限（留意并入 Capital One 后黑名单互通风险），日后仅建议用官网 Soft Pull Pre-approval 零成本试探';
+      case 'USBank':
+        return en
+          ? 'U.S. Bank maintains a strict, indefinite internal compliance blacklist (MS/AML/Biz closures rarely clear) — reapplying usually wastes a Hard Pull'
+          : 'U.S. Bank 反洗钱与合规黑名单极顽固（无固定解封年限，因 MS / CC Funding / Biz 关户后极难重开），盲申大概率白送 HP';
+      case 'Barclays':
+        return en
+          ? 'Barclays "history of account usage" shutdowns carry an indefinite internal blacklist with minimal Recon recourse'
+          : 'Barclays 因账户使用记录（History of account usage）杀全家后属长期内部黑名单，无固定解封年限且客服极少翻盘';
+      case 'WellsFargo':
+        return en
+          ? 'Wells Fargo pairs internal risk scoring with EWS history — shutdowns have no fixed release timer (often 5–10y+ or permanent) and zero Recon override'
+          : 'Wells Fargo 内部风控与 EWS 联动紧密，杀全家后无固定解封年限（常达 5–10 年+ 或永久），且无人工 Recon 翻盘权限';
+      case 'Bilt':
+        return en
+          ? 'Bilt / Cardless enforces strict one-strike FinTech blacklisting — closures are effectively permanent with no manual Recon override'
+          : 'Bilt / Cardless 属 FinTech 一刀切风控，关户后基本为永久黑名单，客服无人工重开权限';
+      default:
+        return en
+          ? 'Internal issuer blacklist with no fixed release timeline — high auto-denial risk on new applications'
+          : '处于银行长期内部黑名单（无固定解封年限），重申极易秒拒';
+    }
+  };
+
+  if (conciseBodyOnly) {
+    return bodyByIssuer();
+  }
+
+  const dateTagEn =
+    sd.policy === 'chase_7y'
+      ? sd.shutdownDate && sd.sevenYearDate
+        ? ` (closed ${sd.shutdownDate} · ~7-year mark ${sd.sevenYearDate})`
+        : ' (set shutdown date in "Shutdown" above to estimate ~7-year mark)'
+      : sd.shutdownDate
+      ? ` (closed ${sd.shutdownDate})`
+      : '';
+  const dateTagZh =
+    sd.policy === 'chase_7y'
+      ? sd.shutdownDate && sd.sevenYearDate
+        ? `（关户 ${sd.shutdownDate} · 7 年观察线 ${sd.sevenYearDate}）`
+        : '（可在右上角「杀全家」补充被杀日期推算 ~7 年观察线）'
+      : sd.shutdownDate
+      ? `（关户 ${sd.shutdownDate}）`
+      : '';
+  const originEn =
+    sd.source === 'auto'
+      ? `Credit report shows ${sd.grantorClosedCount} grantor-closed ${issuerName} cards`
+      : `Marked ${issuerName} shutdown / blacklist`;
+  const originZh =
+    sd.source === 'auto'
+      ? `信报识别到 ${sd.grantorClosedCount} 张 ${issuerName} 银行主动关户`
+      : `已标记 ${issuerName} 杀全家`;
+
+  return `${en ? originEn : originZh}${en ? dateTagEn : dateTagZh}${en ? ': ' : '：'}${bodyByIssuer()}`;
 }
 
 interface PhraseEntry {
@@ -423,6 +783,8 @@ export function evaluateAllRules(
   futureCardsCount: number;
   latestFutureOpenDate: string | null;
   rules: IssuerRuleSummary[];
+  shutdowns: Partial<Record<IssuerId, EffectiveIssuerShutdown>>;
+  singleGrantorHints: Partial<Record<IssuerId, SingleGrantorClosedHint>>;
 } {
   const en = lang === 'en';
   const useEx = isChaseMostlyExOnly(profile.state);
@@ -1667,6 +2029,62 @@ export function evaluateAllRules(
     details: usbDetails,
   };
 
+  const { active: activeShutdowns, singleHints: singleGrantorHints } = resolveIssuerShutdowns(
+    profile,
+    today
+  );
+
+  const applyShutdownOverlay = (summary: IssuerRuleSummary): IssuerRuleSummary => {
+    const sd = activeShutdowns[summary.issuer];
+    if (!sd) return summary;
+
+    const fullMsg = buildIssuerShutdownMessage(sd, lang, false);
+    const conciseAlertMsg = buildIssuerShutdownMessage(sd, lang, true);
+    const metaCopy = getIssuerShutdownMetaCopy(sd, lang, count524);
+
+    if (sd.phase === 'active_ban') {
+      return {
+        ...summary,
+        status: 'blocked',
+        badgeText: en ? 'Shutdown' : '封禁',
+        headline: metaCopy.tileHeadline,
+        subline: metaCopy.tileSubline,
+        alerts: [{ level: 'blocked', text: conciseAlertMsg }],
+        details: [fullMsg],
+      };
+    }
+
+    // Chase past ~7-year mark: downgrade green 'ok' to yellow 'warn' with reincarnation caution
+    const nextStatus: RuleStatus = summary.status === 'blocked' ? 'blocked' : 'warn';
+    return {
+      ...summary,
+      status: nextStatus,
+      subline:
+        nextStatus === 'warn'
+          ? en
+            ? '7y+ post-shutdown · Caution'
+            : '被杀已满 7 年 · 试水需谨慎'
+          : summary.subline,
+      alerts: [{ level: 'warn', text: conciseAlertMsg }, ...summary.alerts],
+      details: [fullMsg, ...summary.details],
+    };
+  };
+
+  // Surface any secondary issuer shutdowns (Barclays / Wells Fargo / Bilt / Discover) inside the 6th "U.S. Bank / 其他" summary
+  const secondaryShutdownIssuers: IssuerId[] = ['Barclays', 'WellsFargo', 'Bilt', 'Discover'];
+  let usbFinal = applyShutdownOverlay(usbSummary);
+  for (const secIss of secondaryShutdownIssuers) {
+    const secSd = activeShutdowns[secIss];
+    if (!secSd) continue;
+    const secMsg = buildIssuerShutdownMessage(secSd, lang);
+    const secLevel: RuleStatus = secSd.phase === 'active_ban' ? 'blocked' : 'warn';
+    usbFinal = {
+      ...usbFinal,
+      alerts: [{ level: secLevel, text: secMsg }, ...usbFinal.alerts],
+      details: [secMsg, ...usbFinal.details],
+    };
+  }
+
   return {
     count524,
     auIn524,
@@ -1674,7 +2092,16 @@ export function evaluateAllRules(
     safeUnlockDate,
     futureCardsCount: futureCards.length,
     latestFutureOpenDate: futureCards.length > 0 ? futureCards[0].openedDate : null,
-    rules: [chaseSummary, amexSummary, citiSummary, boaSummary, c1Summary, usbSummary],
+    rules: [
+      applyShutdownOverlay(chaseSummary),
+      applyShutdownOverlay(amexSummary),
+      applyShutdownOverlay(citiSummary),
+      applyShutdownOverlay(boaSummary),
+      applyShutdownOverlay(c1Summary),
+      usbFinal,
+    ],
+    shutdowns: activeShutdowns,
+    singleGrantorHints,
   };
 }
 
@@ -1701,6 +2128,14 @@ export function checkTargetCardEligibility(
   const messages: { level: RuleStatus; text: string }[] = [];
   const evalResult = evaluateAllRules(profile, today, lang);
   const useEx = isChaseMostlyExOnly(profile.state);
+  const targetShutdown = evalResult.shutdowns[target.issuer];
+
+  if (targetShutdown) {
+    messages.push({
+      level: targetShutdown.phase === 'active_ban' ? 'blocked' : 'warn',
+      text: buildIssuerShutdownMessage(targetShutdown, lang),
+    });
+  }
 
   if (target.discontinued) {
     messages.push({
@@ -2342,7 +2777,9 @@ export function checkTargetCardEligibility(
       (c) => !c.closed && c.issuer === 'BoA' && c.kind === 'personal'
     ).length;
 
-    if (boaRule?.status === 'blocked') {
+    if (targetShutdown?.phase === 'active_ban') {
+      // Shutdown block already surfaced at top
+    } else if (boaRule?.status === 'blocked') {
       messages.push({ level: 'blocked', text: boaRule.details.join(joinSep) });
     } else if (allPersonal12m >= 3 || openBoaPersonalCount >= 4) {
       messages.push({
@@ -2426,7 +2863,9 @@ export function checkTargetCardEligibility(
   // 6. Capital One Checks (1/6 + Too many revolving accounts + 48-month Venture upward ladder)
   if (target.issuer === 'CapitalOne') {
     const c1Rule = evalResult.rules.find((r) => r.issuer === 'CapitalOne');
-    if (c1Rule?.status === 'blocked') {
+    if (targetShutdown?.phase === 'active_ban') {
+      // Shutdown block already surfaced at top
+    } else if (c1Rule?.status === 'blocked') {
       messages.push({ level: 'blocked', text: c1Rule.details.join(joinSep) });
     } else if (c1Rule?.status === 'warn') {
       messages.push({ level: 'warn', text: c1Rule.details[0] });
@@ -2476,7 +2915,10 @@ export function checkTargetCardEligibility(
   // 8. U.S. Bank (0/6 & 1/12), Barclays (6/24 + active spend), Discover (2-card cap & 12m first card), Bilt 2.0 (Cardless address trap)
   if (target.issuer === 'USBank') {
     const usbRule = evalResult.rules.find((r) => r.issuer === 'USBank');
-    if (usbRule?.status === 'warn' || usbRule?.status === 'blocked') {
+    if (
+      targetShutdown?.phase !== 'active_ban' &&
+      (usbRule?.status === 'warn' || usbRule?.status === 'blocked')
+    ) {
       messages.push({
         level: 'warn',
         text: en
@@ -2540,10 +2982,20 @@ export function checkTargetCardEligibility(
   }
 
   const hasHardBlock = messages.some((m) => m.level === 'blocked');
+  if (targetShutdown?.phase === 'active_ban') {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].level === 'ok') messages.splice(i, 1);
+    }
+  }
 
   // 9. Strategic Next-Step 5/24 Chain-Reaction Insight (When sitting at 4/24 or applying for Biz!)
   if (!hasHardBlock) {
-    if (target.reportsToPersonal && evalResult.count524 === 4 && target.issuer !== 'Chase') {
+    if (
+      target.reportsToPersonal &&
+      evalResult.count524 === 4 &&
+      target.issuer !== 'Chase' &&
+      evalResult.shutdowns.Chase?.phase !== 'active_ban'
+    ) {
       messages.push({
         level: 'warn',
         text: en
@@ -2824,10 +3276,12 @@ export function buildUserCardFromNameAndDate(
 ): UserCard | null {
   const cleanedInput = rawNameInput.replace(/[™®©]/g, '').trim();
   const isAu = /\bau\b|副卡|authorized/i.test(cleanedInput);
-  const isClosed = extraClosed || Boolean(closedDate) || /closed|已关|关卡/i.test(cleanedInput);
+  const isGrantorClosed = /(?:credit\s+)?grantor|银行关户|被杀|杀全家/i.test(cleanedInput);
+  const isClosed =
+    extraClosed || Boolean(closedDate) || isGrantorClosed || /closed|已关|关卡/i.test(cleanedInput);
 
   const strippedName = cleanedInput
-    .replace(/\((?:au|副卡|closed|已关|关卡)\)/gi, '')
+    .replace(/\((?:au|副卡|closed(?:\s+by\s+(?:credit\s+)?grantor)?|account\s+closed[^)]*|已关|关卡|银行关户|被杀|杀全家)\)/gi, '')
     .replace(/\(\s*\$\s*\d{1,4}\s*\)/g, '')
     .replace(/\$\s*\d{1,4}(?:\s*\/\s*(?:yr|year|年))?/gi, '')
     .replace(/\b(?:au|closed)\b/gi, '')
@@ -2867,6 +3321,7 @@ export function buildUserCardFromNameAndDate(
       downgradeTo: matchedCatalog.downgradeTo,
       closed: isClosed,
       ...(closedDate ? { closedDate } : {}),
+      ...(isGrantorClosed ? { closedByGrantor: true } : {}),
     };
   }
 
@@ -2891,6 +3346,7 @@ export function buildUserCardFromNameAndDate(
     downgradeTo: '查看同系列无年费转卡选项',
     closed: isClosed,
     ...(closedDate ? { closedDate } : {}),
+    ...(isGrantorClosed ? { closedByGrantor: true } : {}),
   };
 }
 
@@ -2952,6 +3408,7 @@ export function mergeImportedCards(existing: UserCard[], incoming: UserCard[]): 
             : {}),
           closed: Boolean(curEx.closed || inc.closed),
           ...(betterClosedDate ? { closedDate: betterClosedDate } : {}),
+          ...(curEx.closedByGrantor || inc.closedByGrantor ? { closedByGrantor: true } : {}),
         };
         continue;
       }
@@ -2982,6 +3439,7 @@ export function mergeImportedCards(existing: UserCard[], incoming: UserCard[]): 
           openedDate: betterDate,
           closed: Boolean(curEx.closed || inc.closed),
           ...(betterClosedDate ? { closedDate: betterClosedDate } : {}),
+          ...(curEx.closedByGrantor || inc.closedByGrantor ? { closedByGrantor: true } : {}),
         };
         continue;
       }
@@ -2995,6 +3453,7 @@ export function mergeImportedCards(existing: UserCard[], incoming: UserCard[]): 
         ...curEx,
         closed: Boolean(curEx.closed || inc.closed),
         ...(betterClosedDate ? { closedDate: betterClosedDate } : {}),
+        ...(curEx.closedByGrantor || inc.closedByGrantor ? { closedByGrantor: true } : {}),
       };
     } else {
       result.push(inc);

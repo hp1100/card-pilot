@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Ban,
   Calendar,
   Check,
   ChevronDown,
@@ -40,6 +41,7 @@ import type {
   CatalogCard,
   HardPullRecord,
   IssuerId,
+  IssuerShutdownRecord,
   Language,
   ProfileData,
   RuleStatus,
@@ -55,6 +57,7 @@ import {
   findCatalogCardByText,
   formatYmd,
   get524DropDates,
+  getIssuerShutdownMetaCopy,
   getUserCardDisplayName,
   getUserCardDowngrade,
   inferIssuerFromName,
@@ -63,6 +66,8 @@ import {
   mergeImportedCards,
   mergeImportedHardPulls,
   parseLocalDate,
+  resolveIssuerShutdowns,
+  SHUTDOWN_TRACKED_ISSUERS,
 } from './utils/ruleEngine';
 import {
   buildSingleProfileBackupJson,
@@ -467,6 +472,7 @@ export const App: React.FC = () => {
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [simDateYmd, setSimDateYmd] = useState<string>(() => formatYmd(new Date()));
   const [simBarOpen, setSimBarOpen] = useState(false);
+  const [shutdownBarOpen, setShutdownBarOpen] = useState(false);
   const [addFormManualOpen, setAddFormManualOpen] = useState(false);
   const [showAllFees, setShowAllFees] = useState(false);
   const [feeHighlight, setFeeHighlight] = useState(false);
@@ -861,6 +867,9 @@ export const App: React.FC = () => {
             hardPulls: parsed.profile.hardPulls
               ? mergeImportedHardPulls(cur.hardPulls, parsed.profile.hardPulls)
               : cur.hardPulls,
+            shutdowns: wasCurEmpty
+              ? parsed.profile.shutdowns ?? cur.shutdowns
+              : cur.shutdowns,
           },
         };
       });
@@ -933,8 +942,8 @@ export const App: React.FC = () => {
       }
       showTransientNotice(
         'ok',
-        formatReportImportSummary(parsed.result, 'zh', incomingHps.length),
-        formatReportImportSummary(parsed.result, 'en', incomingHps.length)
+        formatReportImportSummary(parsed.result, 'zh', incomingHps.length, nextPatch.cards),
+        formatReportImportSummary(parsed.result, 'en', incomingHps.length, nextPatch.cards)
       );
       return true;
     }
@@ -1008,8 +1017,8 @@ export const App: React.FC = () => {
       setMobileTab(res.unidentifiedCount > 0 ? 'wallet' : 'rules');
       showTransientNotice(
         'ok',
-        formatReportImportSummary(res, 'zh', incomingHps.length),
-        formatReportImportSummary(res, 'en', incomingHps.length)
+        formatReportImportSummary(res, 'zh', incomingHps.length, nextPatch.cards),
+        formatReportImportSummary(res, 'en', incomingHps.length, nextPatch.cards)
       );
     } catch {
       showTransientNotice(
@@ -1206,6 +1215,80 @@ export const App: React.FC = () => {
     setHpSplitDraft(false);
     setUnapprovedFormOpen(false);
     setShowReportHpDetails(false);
+  };
+
+  const realTodayShutdownInfo = useMemo(
+    () => resolveIssuerShutdowns(profile, today),
+    [profile, today]
+  );
+
+  const activeShutdownCount = Object.keys(evaluation.shutdowns).length;
+
+  const hasAutoGrantorShutdownTrigger = (iss: IssuerId): boolean => {
+    const issPrimary = profile.cards.filter((c) => c.issuer === iss && c.kind !== 'au');
+    const openCnt = issPrimary.filter((c) => !c.closed).length;
+    const grantorCnt = issPrimary.filter((c) => c.closed && c.closedByGrantor).length;
+    return openCnt === 0 && grantorCnt >= 2;
+  };
+
+  const inferLatestIssuerClosedDate = (iss: IssuerId): string | undefined => {
+    const closedDates = profile.cards
+      .filter((c) => c.issuer === iss && c.kind !== 'au' && c.closed && Boolean(c.closedDate))
+      .map((c) => c.closedDate!)
+      .sort();
+    return closedDates.length > 0 ? closedDates[closedDates.length - 1] : undefined;
+  };
+
+  const handleEnableShutdown = (iss: IssuerId, seedDate?: string) => {
+    const effectiveDate = seedDate ?? inferLatestIssuerClosedDate(iss);
+    const nextMap: Partial<Record<IssuerId, IssuerShutdownRecord>> = {
+      ...(profile.shutdowns ?? {}),
+      [iss]: {
+        active: true,
+        ...(effectiveDate ? { date: effectiveDate } : {}),
+      },
+    };
+    updateProfile({ shutdowns: nextMap });
+    if (BUREAU_ISSUERS.some((b) => b.id === iss)) {
+      setSelectedBureauIssuer(iss);
+      setIssuerFilterMode(BIG_FIVE_ISSUERS.has(iss) ? 'single' : 'single');
+    } else {
+      setSelectedBureauIssuer('USBank');
+      setIssuerFilterMode('other_group');
+    }
+  };
+
+  const handleDismissShutdown = (iss: IssuerId) => {
+    const nextMap: Partial<Record<IssuerId, IssuerShutdownRecord>> = {
+      ...(profile.shutdowns ?? {}),
+    };
+    if (hasAutoGrantorShutdownTrigger(iss)) {
+      nextMap[iss] = { active: false };
+    } else {
+      delete nextMap[iss];
+    }
+    updateProfile({
+      shutdowns: Object.keys(nextMap).length > 0 ? nextMap : undefined,
+    });
+  };
+
+  const handleToggleIssuerShutdown = (iss: IssuerId) => {
+    if (realTodayShutdownInfo.active[iss]) {
+      handleDismissShutdown(iss);
+    } else {
+      handleEnableShutdown(iss);
+    }
+  };
+
+  const handleSetShutdownDate = (iss: IssuerId, nextDate: string) => {
+    const nextMap: Partial<Record<IssuerId, IssuerShutdownRecord>> = {
+      ...(profile.shutdowns ?? {}),
+      [iss]: {
+        active: true,
+        ...(nextDate ? { date: nextDate } : {}),
+      },
+    };
+    updateProfile({ shutdowns: nextMap });
   };
 
   const selectedRuleSummary = useMemo(() => {
@@ -2056,6 +2139,7 @@ export const App: React.FC = () => {
                                   manualHpTotal6m: undefined,
                                   manualHp6m: undefined,
                                   hardPulls: undefined,
+                                  shutdowns: undefined,
                                 });
                                 setWalletFilter('all');
                               }
@@ -2561,8 +2645,27 @@ export const App: React.FC = () => {
                                 </button>
                               )}
                               {card.closed && (
-                                <span className="shrink-0 px-1.5 py-0.5 rounded bg-zinc-100 text-[10px] text-zinc-500">
-                                  {en ? 'Closed' : '已关'}
+                                <span
+                                  title={
+                                    card.closedByGrantor
+                                      ? en
+                                        ? "Account closed at credit grantor's request"
+                                        : '信报记录：银行主动关户 (Closed by credit grantor)'
+                                      : undefined
+                                  }
+                                  className={`shrink-0 px-1.5 py-0.5 rounded text-[10px] ${
+                                    card.closedByGrantor
+                                      ? 'bg-rose-50 text-rose-700 border border-rose-200/75'
+                                      : 'bg-zinc-100 text-zinc-500'
+                                  }`}
+                                >
+                                  {card.closedByGrantor
+                                    ? en
+                                      ? 'Bank Closed'
+                                      : '银行关户'
+                                    : en
+                                    ? 'Closed'
+                                    : '已关'}
                                 </span>
                               )}
                             </div>
@@ -2901,7 +3004,7 @@ export const App: React.FC = () => {
                 <h2 className="text-sm font-semibold text-zinc-950 truncate min-w-0">
                   {en ? (
                     <>
-                      <span className="sm:hidden">Velocity &amp; Slot Rules</span>
+                      <span className="sm:hidden">Velocity Rules</span>
                       <span className="hidden sm:inline">Issuer Velocity &amp; Slot Rules</span>
                     </>
                   ) : (
@@ -2918,6 +3021,31 @@ export const App: React.FC = () => {
                       {en ? '+ Add' : '+ 加卡'}
                     </button>
                   )}
+
+                  {/* Issuer Shutdown ("杀全家") Toggle & Policy Bar Trigger */}
+                  <button
+                    type="button"
+                    onClick={() => setShutdownBarOpen((v) => !v)}
+                    title={
+                      en
+                        ? 'Mark issuer shutdowns / blacklists (Chase ~7y, BoA 99y, Amex/Citi/C1 indefinite)'
+                        : '标记曾被杀全家的银行（Chase ~7年、BoA 99年、Amex/Citi 等期限不定）'
+                    }
+                    className={`h-7 px-2 sm:px-2.5 rounded-lg border text-xs font-medium tabular-nums inline-flex items-center gap-1 transition-colors ${
+                      activeShutdownCount > 0
+                        ? 'border-rose-200 bg-rose-50/85 hover:bg-rose-100/80 text-rose-700'
+                        : shutdownBarOpen
+                        ? 'border-zinc-300 bg-zinc-100 text-zinc-800'
+                        : 'border-zinc-200/80 bg-zinc-50/70 hover:bg-zinc-100 text-zinc-600'
+                    }`}
+                  >
+                    <Ban className="w-3 h-3 shrink-0" />
+                    <span>
+                      {en ? 'Shutdown' : '杀全家'}
+                      {activeShutdownCount > 0 ? ` (${activeShutdownCount})` : ''}
+                    </span>
+                    <ChevronDown className="hidden sm:block w-3 h-3 opacity-70 shrink-0" />
+                  </button>
 
                   {/* Time-Travel Simulation Date Trigger */}
                   <button
@@ -2944,7 +3072,7 @@ export const App: React.FC = () => {
                       </span>
                     ) : (
                       <span>
-                        <span className="sm:hidden">{en ? 'Today' : '模拟：今天'}</span>
+                        <span className="sm:hidden">{en ? 'Today' : '今天'}</span>
                         <span className="hidden sm:inline">
                           {en ? 'Sim Date: Today' : '模拟日：今天'}
                         </span>
@@ -2966,6 +3094,133 @@ export const App: React.FC = () => {
                   )}
                 </div>
               </div>
+
+              {/* Expandable Issuer Shutdown ("杀全家" / 7-Year Blacklist) Selector Bar */}
+              {shutdownBarOpen && (() => {
+                const activeList = SHUTDOWN_TRACKED_ISSUERS.map(
+                  (iss) => realTodayShutdownInfo.active[iss]
+                ).filter((x): x is NonNullable<typeof x> => Boolean(x));
+
+                const shortPillLabel = (iss: IssuerId): string => {
+                  if (iss === 'CapitalOne') return 'C1';
+                  if (iss === 'WellsFargo') return 'WF';
+                  if (iss === 'USBank') return 'U.S. Bank';
+                  return iss;
+                };
+
+                return (
+                  <div className="mb-3 rounded-lg border border-zinc-200/80 bg-zinc-50/75 px-2.5 py-2 text-xs tabular-nums space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1 min-w-0">
+                        <span className="text-zinc-500 mr-0.5 leading-6 shrink-0">
+                          {en ? 'Shutdown:' : '杀全家：'}
+                        </span>
+                        {SHUTDOWN_TRACKED_ISSUERS.map((iss) => {
+                          const isOn = Boolean(realTodayShutdownInfo.active[iss]);
+                          return (
+                            <button
+                              key={iss}
+                              type="button"
+                              onClick={() => handleToggleIssuerShutdown(iss)}
+                              className={`h-6 px-1.5 rounded-md border text-[11px] font-medium transition-colors ${
+                                isOn
+                                  ? 'border-rose-300 bg-rose-600 text-white'
+                                  : 'border-zinc-200/85 bg-white text-zinc-600 hover:bg-zinc-100'
+                              }`}
+                            >
+                              {shortPillLabel(iss)}
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShutdownBarOpen(false)}
+                        className="h-6 px-2 rounded-md bg-zinc-900 hover:bg-zinc-800 text-white text-[11px] font-medium transition-colors shrink-0"
+                      >
+                        {en ? 'Done' : '完成'}
+                      </button>
+                    </div>
+
+                    {activeList.length === 0 ? (
+                      <p className="text-[11px] text-zinc-400">
+                        {en
+                          ? 'Select any bank that shut down your accounts (Chase tracks a ~7y window; BoA is 99y/permanent; Amex/Citi/C1/USB have no fixed release timer. Importing a credit report PDF with 2+ bank-closed cards & 0 open cards auto-detects Shutdown).'
+                          : '点选曾被杀全家的银行（各行封禁机制不同：Chase 约 7 年观察期、BoA 俗称 99 年终身黑名单、Amex / Citi / C1 等无固定解封年限；导入信报 PDF 若某行 0 在用卡且 ≥2 张银行主动关户也会自动识别）。'}
+                      </p>
+                    ) : (
+                      <div className="pt-1.5 border-t border-zinc-200/70 space-y-1.5">
+                        {activeList.map((sd) => {
+                          const metaCopy = getIssuerShutdownMetaCopy(sd, lang, evaluation.count524);
+                          return (
+                            <div
+                              key={sd.issuer}
+                              className="flex flex-wrap items-center justify-between gap-2"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="font-semibold text-rose-800 min-w-[56px]">
+                                  {getIssuerLabel(sd.issuer, lang)}
+                                </span>
+                                {sd.policy === 'chase_7y' ? (
+                                  <>
+                                    <span className="text-zinc-500">
+                                      {en ? 'Closed:' : '被杀日：'}
+                                    </span>
+                                    <input
+                                      type="date"
+                                      aria-label={
+                                        en
+                                          ? `${getIssuerLabel(sd.issuer, 'en')} shutdown date`
+                                          : `${getIssuerLabel(sd.issuer, 'zh')} 被杀日期`
+                                      }
+                                      value={sd.shutdownDate ?? ''}
+                                      onChange={(e) =>
+                                        handleSetShutdownDate(sd.issuer, e.target.value)
+                                      }
+                                      className="h-7 rounded-md border border-zinc-200/90 bg-white px-1.5 text-xs text-zinc-800 focus:outline-none focus:border-zinc-400"
+                                    />
+                                  </>
+                                ) : (
+                                  sd.shutdownDate && (
+                                    <span className="text-[11px] text-zinc-500">
+                                      {en
+                                        ? `Closed ${sd.shutdownDate}`
+                                        : `关户 ${sd.shutdownDate}`}
+                                    </span>
+                                  )
+                                )}
+                                <span className="text-[11px] text-zinc-500">
+                                  {metaCopy.drawerHint}
+                                </span>
+                                {sd.source === 'auto' && (
+                                  <span className="px-1.5 py-0.5 rounded bg-rose-50 border border-rose-200/70 text-[10px] text-rose-700">
+                                    {en
+                                      ? `Auto (${sd.grantorClosedCount} bank-closed)`
+                                      : `信报识别 (${sd.grantorClosedCount}张)`}
+                                  </span>
+                                )}
+                              </div>
+                              <button
+                                type="button"
+                                onClick={() => handleDismissShutdown(sd.issuer)}
+                                className="text-[11px] text-zinc-400 hover:text-rose-600 transition-colors ml-auto"
+                              >
+                                {sd.source === 'auto'
+                                  ? en
+                                    ? 'Not shutdown'
+                                    : '非杀全家·解除'
+                                  : en
+                                  ? 'Remove'
+                                  : '解除'}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
 
               {/* Expandable Future-Date Time-Travel Bar */}
               {(simBarOpen || isTimeTravel) && (() => {
@@ -2996,6 +3251,16 @@ export const App: React.FC = () => {
                   presets.push({
                     label: en ? `Planned (${latestCardOpen})` : `计划卡日 (${latestCardOpen})`,
                     ymd: latestCardOpen,
+                  });
+                }
+                const selectedShutdown7y =
+                  realTodayShutdownInfo.active[selectedBureauIssuer]?.sevenYearDate;
+                if (selectedShutdown7y && selectedShutdown7y > todayYmd) {
+                  presets.push({
+                    label: en
+                      ? `${getIssuerLabel(selectedBureauIssuer, 'en')} 7y (${selectedShutdown7y})`
+                      : `${getIssuerLabel(selectedBureauIssuer, 'zh')} 满7年 (${selectedShutdown7y})`,
+                    ymd: selectedShutdown7y,
                   });
                 }
 
@@ -3083,7 +3348,7 @@ export const App: React.FC = () => {
                           className={`shrink-0 inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-medium border ${st.badge}`}
                         >
                           <span className={`w-1.5 h-1.5 rounded-full ${st.dot}`} />
-                          {st.text}
+                          {rule.badgeText ?? st.text}
                         </span>
                       </div>
                       <div className="text-[17px] leading-snug font-semibold tracking-tight text-zinc-950 tabular-nums">
@@ -3476,6 +3741,104 @@ export const App: React.FC = () => {
                         </div>
                       );
                     })()}
+
+                  {(() => {
+                    const detailIssuer: IssuerId =
+                      issuerFilterMode === 'single' ? selectedBureauIssuer : selectedRuleSummary.issuer;
+                    const curSd =
+                      evaluation.shutdowns[detailIssuer] ??
+                      evaluation.shutdowns[selectedRuleSummary.issuer];
+                    const singleHint =
+                      !curSd
+                        ? evaluation.singleGrantorHints[detailIssuer] ??
+                          evaluation.singleGrantorHints[selectedRuleSummary.issuer]
+                        : undefined;
+
+                    if (curSd) {
+                      const curMeta = getIssuerShutdownMetaCopy(curSd, lang, evaluation.count524);
+                      return (
+                        <div
+                          className={`mt-2 rounded-lg border px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs tabular-nums ${
+                            curSd.phase === 'active_ban'
+                              ? 'border-rose-200/85 bg-rose-50/55 text-rose-900'
+                              : 'border-amber-200/85 bg-amber-50/55 text-amber-900'
+                          }`}
+                        >
+                          <span className="inline-flex items-center gap-1.5 font-medium min-w-0">
+                            <Ban className="w-3.5 h-3.5 shrink-0 opacity-80" />
+                            <span>
+                              {getIssuerLabel(curSd.issuer, lang)}{' '}
+                              {curSd.source === 'auto'
+                                ? en
+                                  ? `Auto-detected (${curSd.grantorClosedCount} bank-closed)`
+                                  : `信报识别 (${curSd.grantorClosedCount} 张银行主动关户)`
+                                : en
+                                ? 'Marked Shutdown'
+                                : '已标记杀全家'}
+                              {curMeta.stripSuffix}
+                            </span>
+                          </span>
+                          <span className="inline-flex items-center gap-2.5 shrink-0 ml-auto">
+                            {curSd.policy === 'chase_7y' && (
+                              <button
+                                type="button"
+                                onClick={() => setShutdownBarOpen((v) => !v)}
+                                className="underline underline-offset-2 hover:opacity-80 font-medium"
+                              >
+                                {curSd.shutdownDate
+                                  ? en
+                                    ? 'Edit date'
+                                    : '改关户日'
+                                  : en
+                                  ? 'Set date (~7y)'
+                                  : '填日期算7年'}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDismissShutdown(curSd.issuer)}
+                              className="text-zinc-500 hover:text-zinc-900 transition-colors"
+                            >
+                              {curSd.source === 'auto'
+                                ? en
+                                  ? 'Not shutdown'
+                                  : '非杀全家·解除'
+                                : en
+                                ? 'Clear'
+                                : '解除'}
+                            </button>
+                          </span>
+                        </div>
+                      );
+                    }
+
+                    if (singleHint) {
+                      return (
+                        <div className="mt-2 rounded-lg border border-dashed border-zinc-200/90 bg-zinc-50/60 px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-600 tabular-nums">
+                          <span>
+                            {en
+                              ? `1 bank-closed ${getIssuerLabel(singleHint.issuer, 'en')} card on report${
+                                  singleHint.closedDate ? ` (${singleHint.closedDate})` : ''
+                                } — ignore if closed for inactivity`
+                              : `信报含 1 张 ${getIssuerLabel(singleHint.issuer, 'zh')} 银行主动关户${
+                                  singleHint.closedDate ? ` (${singleHint.closedDate})` : ''
+                                }（抽屉卡长期未刷被关可忽略）`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleEnableShutdown(singleHint.issuer, singleHint.closedDate)
+                            }
+                            className="font-medium text-rose-700 hover:text-rose-900 underline underline-offset-2 shrink-0 ml-auto"
+                          >
+                            {en ? 'Mark Shutdown' : '属杀全家·标记'}
+                          </button>
+                        </div>
+                      );
+                    }
+
+                    return null;
+                  })()}
 
                   {selectedRuleSummary.alerts.length > 0 && (
                     <div className="mt-2 space-y-1 text-xs">
